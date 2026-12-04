@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Mail, Lock, Loader2, ShieldCheck } from "lucide-react";
 import { iniciarSesion } from "../API/usuariosApi";
 
-function Login({ onLoginSuccess }) {
+function Login({ onLoginSuccess, aviso }) {
   const [correo, setCorreo] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -41,9 +41,9 @@ function Login({ onLoginSuccess }) {
         </div>
 
         {/* Mensaje de Error */}
-        {error && (
+        {(error || aviso) && (
           <div className="mb-4 p-3 bg-red-50 border border-red-200 text-red-600 text-xs rounded-lg font-medium">
-            {error}
+            {error || aviso}
           </div>
         )}
 

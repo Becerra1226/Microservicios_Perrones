@@ -1,9 +1,9 @@
-import axios from "axios";
+import { crearCliente } from "./http";
 
 // Base URL configurada en el .env
-const apiFacturacion = axios.create({
-  baseURL: import.meta.env.VITE_API_FACTURACION_URL || "http://localhost:3004",
-});
+const apiFacturacion = crearCliente(
+  import.meta.env.VITE_API_FACTURACION_URL || "http://localhost:3004",
+);
 
 export const crearFactura = async (payload, idempotencyKey) => {
   try {

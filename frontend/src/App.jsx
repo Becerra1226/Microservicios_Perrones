@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import {
   BrowserRouter as Router,
   Routes,
@@ -12,12 +12,29 @@ import { ShieldCheck, LogOut } from "lucide-react";
 
 function App() {
   const [usuarioLogueado, setUsuarioLogueado] = useState(() => {
-    const usuarioGuardado = localStorage.getItem("usuario_perrones");
-    return usuarioGuardado ? JSON.parse(usuarioGuardado) : null;
+    try {
+      const usuario = JSON.parse(localStorage.getItem("usuario_perrones"));
+      // Una sesión guardada sin token (de antes de la autenticación) ya no sirve
+      return usuario?.token ? usuario : null;
+    } catch {
+      return null;
+    }
   });
+  const [avisoSesion, setAvisoSesion] = useState("");
+
+  // El servidor respondió 401 (token vencido o inválido): volvemos al login
+  useEffect(() => {
+    const alExpirarSesion = () => {
+      setUsuarioLogueado(null);
+      setAvisoSesion("Tu sesión expiró, inicia sesión de nuevo");
+    };
+    window.addEventListener("sesion-expirada", alExpirarSesion);
+    return () => window.removeEventListener("sesion-expirada", alExpirarSesion);
+  }, []);
 
   const manejarLogin = (datosUsuario) => {
     setUsuarioLogueado(datosUsuario);
+    setAvisoSesion("");
     localStorage.setItem("usuario_perrones", JSON.stringify(datosUsuario));
   };
 
@@ -27,7 +44,7 @@ function App() {
   };
 
   if (!usuarioLogueado) {
-    return <Login onLoginSuccess={manejarLogin} />;
+    return <Login onLoginSuccess={manejarLogin} aviso={avisoSesion} />;
   }
 
   return (

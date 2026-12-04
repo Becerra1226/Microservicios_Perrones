@@ -1,13 +1,13 @@
 // src/api/ordenesApi.js
-import axios from 'axios';
+import { crearCliente } from './http';
 
 // Usamos la variable de entorno de Vite, con un respaldo al puerto 3002 sin el '/api'
-const API_URL = import.meta.env.VITE_API_ORDENES || 'http://localhost:3002';
+const api = crearCliente(import.meta.env.VITE_API_ORDENES || 'http://localhost:3002');
 
 export const crearOrden = async (datosOrden) => {
   try {
     // Esto enviará los datos directamente a http://localhost:3002/ordenes
-    const respuesta = await axios.post(`${API_URL}/ordenes`, datosOrden);
+    const respuesta = await api.post('/ordenes', datosOrden);
     return respuesta.data; 
   } catch (error) {
     // Captura el error del backend (ej: "Debe enviar productos") de forma consistente

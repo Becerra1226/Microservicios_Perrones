@@ -14,6 +14,7 @@ CREATE TABLE `detalle_orden` (
   `precio_unitario` decimal(10,2) NOT NULL,
   `cantidad` int(11) NOT NULL,
   `subtotal` decimal(10,2) NOT NULL,
+  `ronda` smallint(5) unsigned NOT NULL DEFAULT 1,
   PRIMARY KEY (`id`),
   KEY `orden_id` (`orden_id`),
   CONSTRAINT `detalle_orden_ibfk_1` FOREIGN KEY (`orden_id`) REFERENCES `ordenes` (`id`) ON DELETE CASCADE
@@ -21,9 +22,20 @@ CREATE TABLE `detalle_orden` (
 
 LOCK TABLES `detalle_orden` WRITE;
 
-INSERT INTO `detalle_orden` VALUES (1,1,21,'salchipapa La Legendaria',60500.00,1,60500.00),(2,1,2,'El divino',30000.00,1,30000.00),(3,2,21,'salchipapa La Legendaria',60500.00,1,60500.00),(4,2,2,'El divino',30000.00,1,30000.00),(5,3,25,'Tocineta',3500.00,1,3500.00),(6,3,7,'La Perroneta',56000.00,2,112000.00),(7,4,6,'La Resabiada',35000.00,2,70000.00),(8,4,7,'La Perroneta',56000.00,1,56000.00),(9,4,35,'Coca Cola Zero',7000.00,4,28000.00),(10,5,6,'La Resabiada',35000.00,1,35000.00),(11,5,7,'La Perroneta',56000.00,1,56000.00),(12,5,35,'Coca Cola Zero',7000.00,4,28000.00),(13,6,4,'El Ardido',29000.00,1,29000.00),(14,7,2,'El divino',30000.00,1,30000.00),(15,7,35,'Coca Cola Zero',7000.00,1,7000.00),(16,8,3,'La Golosa',34000.00,1,34000.00),(17,9,2,'El divino',30000.00,1,30000.00),(18,10,5,'El Perron',32000.00,1,32000.00),(19,11,5,'El Perron',32000.00,1,32000.00),(20,12,4,'El Ardido',29000.00,1,29000.00),(21,12,3,'La Golosa',34000.00,1,34000.00),(22,13,6,'La Resabiada',35000.00,1,35000.00),(23,13,7,'La Perroneta',56000.00,1,56000.00),(24,13,35,'Coca Cola Zero',7000.00,3,21000.00),(25,14,6,'La Resabiada',35000.00,1,35000.00),(26,14,7,'La Perroneta',56000.00,1,56000.00),(27,14,35,'Coca Cola Zero',7000.00,4,28000.00),(28,15,2,'El divino',30000.00,1,30000.00),(29,16,4,'El Ardido',29000.00,1,29000.00),(30,17,3,'La Golosa',34000.00,1,34000.00),(31,18,2,'El divino',30000.00,1,30000.00),(32,18,7,'La Perroneta',56000.00,1,56000.00),(33,18,26,'Huevos(Dos)',2500.00,1,2500.00),(34,18,34,'Coca Cola Regular',7000.00,1,7000.00),(35,18,36,'Ginger',7000.00,1,7000.00),(36,19,7,'La Perroneta',56000.00,1,56000.00),(37,20,4,'El Ardido',29000.00,1,29000.00),(38,20,3,'La Golosa',34000.00,1,34000.00),(39,21,6,'La Resabiada',35000.00,2,70000.00),(40,21,7,'La Perroneta',56000.00,1,56000.00),(41,21,35,'Coca Cola Zero',7000.00,4,28000.00),(42,22,8,'Perron Box',26000.00,1,26000.00),(43,23,3,'La Golosa',34000.00,1,34000.00);
+INSERT INTO `detalle_orden` (`id`,`orden_id`,`producto_id`,`nombre_producto`,`precio_unitario`,`cantidad`,`subtotal`) VALUES (1,1,21,'salchipapa La Legendaria',60500.00,1,60500.00),(2,1,2,'El divino',30000.00,1,30000.00),(3,2,21,'salchipapa La Legendaria',60500.00,1,60500.00),(4,2,2,'El divino',30000.00,1,30000.00),(5,3,25,'Tocineta',3500.00,1,3500.00),(6,3,7,'La Perroneta',56000.00,2,112000.00),(7,4,6,'La Resabiada',35000.00,2,70000.00),(8,4,7,'La Perroneta',56000.00,1,56000.00),(9,4,35,'Coca Cola Zero',7000.00,4,28000.00),(10,5,6,'La Resabiada',35000.00,1,35000.00),(11,5,7,'La Perroneta',56000.00,1,56000.00),(12,5,35,'Coca Cola Zero',7000.00,4,28000.00),(13,6,4,'El Ardido',29000.00,1,29000.00),(14,7,2,'El divino',30000.00,1,30000.00),(15,7,35,'Coca Cola Zero',7000.00,1,7000.00),(16,8,3,'La Golosa',34000.00,1,34000.00),(17,9,2,'El divino',30000.00,1,30000.00),(18,10,5,'El Perron',32000.00,1,32000.00),(19,11,5,'El Perron',32000.00,1,32000.00),(20,12,4,'El Ardido',29000.00,1,29000.00),(21,12,3,'La Golosa',34000.00,1,34000.00),(22,13,6,'La Resabiada',35000.00,1,35000.00),(23,13,7,'La Perroneta',56000.00,1,56000.00),(24,13,35,'Coca Cola Zero',7000.00,3,21000.00),(25,14,6,'La Resabiada',35000.00,1,35000.00),(26,14,7,'La Perroneta',56000.00,1,56000.00),(27,14,35,'Coca Cola Zero',7000.00,4,28000.00),(28,15,2,'El divino',30000.00,1,30000.00),(29,16,4,'El Ardido',29000.00,1,29000.00),(30,17,3,'La Golosa',34000.00,1,34000.00),(31,18,2,'El divino',30000.00,1,30000.00),(32,18,7,'La Perroneta',56000.00,1,56000.00),(33,18,26,'Huevos(Dos)',2500.00,1,2500.00),(34,18,34,'Coca Cola Regular',7000.00,1,7000.00),(35,18,36,'Ginger',7000.00,1,7000.00),(36,19,7,'La Perroneta',56000.00,1,56000.00),(37,20,4,'El Ardido',29000.00,1,29000.00),(38,20,3,'La Golosa',34000.00,1,34000.00),(39,21,6,'La Resabiada',35000.00,2,70000.00),(40,21,7,'La Perroneta',56000.00,1,56000.00),(41,21,35,'Coca Cola Zero',7000.00,4,28000.00),(42,22,8,'Perron Box',26000.00,1,26000.00),(43,23,3,'La Golosa',34000.00,1,34000.00);
 
 UNLOCK TABLES;
+
+DROP TABLE IF EXISTS `mesas`;
+
+CREATE TABLE `mesas` (
+  `numero` tinyint(3) unsigned NOT NULL,
+  `nombre` varchar(30) NOT NULL,
+  `activa` tinyint(1) NOT NULL DEFAULT 1,
+  PRIMARY KEY (`numero`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+INSERT INTO `mesas` (`numero`,`nombre`) VALUES (1,'Mesa 1'),(2,'Mesa 2'),(3,'Mesa 3'),(4,'Mesa 4'),(5,'Mesa 5'),(6,'Mesa 6'),(7,'Mesa 7'),(8,'Mesa 8'),(9,'Mesa 9'),(10,'Mesa 10');
 
 DROP TABLE IF EXISTS `ordenes`;
 
@@ -32,13 +44,19 @@ CREATE TABLE `ordenes` (
   `codigo` varchar(50) NOT NULL,
   `subtotal` decimal(10,2) NOT NULL,
   `total` decimal(10,2) NOT NULL,
-  `estado` enum('PENDIENTE','ENTREGADA','CANCELADA') NOT NULL DEFAULT 'PENDIENTE',
+  `estado` enum('PENDIENTE','ENTREGADA','CANCELADA','LISTA') NOT NULL DEFAULT 'PENDIENTE',
   `estado_pago` enum('PENDIENTE','PAGADA') NOT NULL DEFAULT 'PENDIENTE',
   `fecha_creacion` timestamp NOT NULL DEFAULT current_timestamp(),
+  `mesa` tinyint(3) unsigned DEFAULT NULL,
+  `paga_al_final` tinyint(1) NOT NULL DEFAULT 0,
+  `mesa_activa` tinyint(3) unsigned GENERATED ALWAYS AS (case when `mesa` is not null and `estado` <> 'CANCELADA' and not (`estado` = 'ENTREGADA' and `estado_pago` = 'PAGADA') then `mesa` else NULL end) STORED,
   PRIMARY KEY (`id`),
   UNIQUE KEY `codigo` (`codigo`),
+  UNIQUE KEY `uq_mesa_activa` (`mesa_activa`),
   KEY `idx_estado` (`estado`),
-  KEY `idx_estado_pago` (`estado_pago`)
+  KEY `idx_estado_pago` (`estado_pago`),
+  KEY `idx_mesa` (`mesa`),
+  CONSTRAINT `fk_ordenes_mesa` FOREIGN KEY (`mesa`) REFERENCES `mesas` (`numero`)
 ) ENGINE=InnoDB AUTO_INCREMENT=24 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 LOCK TABLES `ordenes` WRITE;

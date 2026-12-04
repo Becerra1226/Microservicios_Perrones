@@ -278,6 +278,12 @@ router.get("/turnos/mios", async (req, res) => {
 // =====================================
 router.post("/turnos/abrir", async (req, res) => {
   try {
+    // Primero lo más básico: si ya tiene un turno abierto no se le pide base ni nota
+    // (el índice único de la base lo garantiza también si dos peticiones llegan a la vez)
+    if (await turnosModel.getTurnoAbierto(req.usuario.sub)) {
+      return res.status(409).json({ error: "Ya tienes un turno abierto" });
+    }
+
     const { base_efectivo, conteo, nota } = req.body || {};
 
     let base = null;

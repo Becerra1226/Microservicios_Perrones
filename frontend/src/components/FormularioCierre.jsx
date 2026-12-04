@@ -24,7 +24,7 @@ const Paso = ({ numero, titulo, children }) => (
 //   turno: el turno que se cierra            ventas: el resumen de ventas de ese turno
 //   comprobantes: { cantidad, total, lista }  anotados      onComprobantes(nuevos): se anotó o quitó uno
 //   puedeAnotar: false si quien cierra no es el dueño del turno (solo ve los comprobantes)
-//   onConfirmar({ conteo, incluye_base, deja_en_caja, notas, datafono_total? })
+//   onConfirmar({ conteo, incluye_base, deja_en_caja, notas, datafono_total })
 function FormularioCierre({
   turno,
   ventas,
@@ -39,12 +39,15 @@ function FormularioCierre({
   const [conteo, setConteo] = useState({});
   const [incluyeBase, setIncluyeBase] = useState(true);
   const [dejaTexto, setDejaTexto] = useState(null); // null = todavía se usa la sugerencia
-  const [datafonoTotal, setDatafonoTotal] = useState("");
   const [notas, setNotas] = useState("");
 
   const ventasEfectivo = ventas.por_metodo.EFECTIVO.total;
   const transferencias = ventas.por_metodo.TRANSFERENCIA;
   const tarjeta = ventas.por_metodo.TARJETA;
+
+  // El total del datáfono es obligatorio. Si no hubo ventas con tarjeta ya viene en 0
+  // (se puede cambiar por si el datáfono marcó algo).
+  const [datafonoTotal, setDatafonoTotal] = useState(tarjeta.total === 0 ? "0" : "");
 
   const base = Number(turno.base_efectivo);
   const esperado = Number(ventasEfectivo) + (incluyeBase ? base : 0);
@@ -56,19 +59,19 @@ function FormularioCierre({
   const dejaDeMas = deja > contado;
   const retira = contado - deja;
 
+  // Sin el total del datáfono no se puede cerrar
+  const falta = datafonoTotal === "";
+
   const enviar = (e) => {
     e.preventDefault();
-    if (dejaDeMas) return;
-    const cuerpo = {
+    if (dejaDeMas || falta) return;
+    onConfirmar({
       conteo: conteoParaEnviar(conteo),
       incluye_base: incluyeBase,
       deja_en_caja: deja,
       notas: notas.trim() || undefined,
-    };
-    if (datafonoTotal !== "") {
-      cuerpo.datafono_total = Number(datafonoTotal);
-    }
-    onConfirmar(cuerpo);
+      datafono_total: Number(datafonoTotal),
+    });
   };
 
   // Un Enter dentro de un campo no debe cerrar el turno por accidente: solo el botón lo cierra
@@ -157,7 +160,7 @@ function FormularioCierre({
         />
       </Paso>
 
-      <Paso numero={4} titulo="Datáfono">
+      <Paso numero={4} titulo="Datáfono (obligatorio)">
         <DatafonoCierre
           total={datafonoTotal}
           onChange={setDatafonoTotal}
@@ -185,6 +188,12 @@ function FormularioCierre({
         </div>
       )}
 
+      {falta && (
+        <p className="text-right text-sm font-semibold text-amber-600">
+          Para cerrar escribe el total que dice el datáfono (paso 4).
+        </p>
+      )}
+
       <div className="flex justify-end gap-2">
         <button
           type="button"
@@ -196,7 +205,7 @@ function FormularioCierre({
         </button>
         <button
           type="submit"
-          disabled={ocupado || dejaDeMas}
+          disabled={ocupado || dejaDeMas || falta}
           className="flex cursor-pointer items-center gap-2 rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-60"
         >
           {ocupado && <Loader2 className="h-4 w-4 animate-spin" />}

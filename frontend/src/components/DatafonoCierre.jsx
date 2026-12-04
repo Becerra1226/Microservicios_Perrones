@@ -4,7 +4,8 @@ import { TEXTOS_VALOR_DATAFONO } from "../utils/metodosPago";
 import { formatoPesos } from "../utils/formato";
 
 // Cuadre del datáfono dentro del cierre: el cajero escribe el total que le da el datáfono en
-// su cierre y se compara contra lo cobrado con tarjeta en el sistema. Si no coincide, desde
+// su cierre (obligatorio, aunque sea una sola venta de $2.000: quien revisa los cuadres lo
+// necesita) y se compara contra lo cobrado con tarjeta en el sistema. Si no coincide, desde
 // aquí mismo puede ver cuáles ventas fueron con tarjeta.
 //   total: el valor escrito (texto, vacío si no lo ha puesto)      onChange(texto)
 //   cobradas: { pagos, total } cobrado con tarjeta                  facturas: lista del resumen
@@ -19,18 +20,23 @@ function DatafonoCierre({ total, onChange, cobradas, facturas, deshabilitado }) 
       </p>
 
       <label className="block text-sm font-medium text-slate-700">
-        Total que dice el datáfono
+        Total que dice el papel del datáfono
         <input
           type="text"
           inputMode="numeric"
           value={total}
           onChange={(e) => onChange(e.target.value.replace(/\D/g, ""))}
           disabled={deshabilitado}
-          placeholder="Opcional"
+          placeholder="Escríbelo aquí"
+          aria-required="true"
           className="mt-1 block w-full max-w-xs rounded-lg border border-slate-300 px-3 py-2 text-lg font-bold"
         />
-        {dioTotal && (
+        {dioTotal ? (
           <span className="mt-1 block text-xs font-normal text-slate-400">= {formatoPesos(Number(total))}</span>
+        ) : (
+          <span className="mt-1 block text-xs font-normal text-amber-600">
+            Obligatorio. Si no hubo ventas con tarjeta, escribe 0.
+          </span>
         )}
       </label>
 

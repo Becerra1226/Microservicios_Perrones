@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
   Loader2,
@@ -11,29 +11,55 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { crearOrden, cancelarOrden } from "../API/ordenesApi";
+import { crearOrden, cancelarOrden, obtenerOrden } from "../API/ordenesApi";
 import { crearFactura } from "../API/facturacionApi"; // NUEVA IMPORTACIÓN
-import { prepararVenta, borrarIntento } from "../utils/ventaEnCurso";
+import {
+  prepararVenta,
+  borrarIntento,
+  intentoParaOrdenExistente,
+  esReintento,
+} from "../utils/ventaEnCurso";
+import {
+  armarProductos,
+  leerContexto,
+  limpiarVentaEnCurso,
+} from "../utils/pedido";
+import { guardarNotas } from "../utils/notasPedido";
 
-function PasarelaPago() {
+// La pantalla de cobro. Se usa de dos maneras:
+// - venta normal: el pedido viene del carrito (la orden se crea al cobrar)
+// - cuenta abierta: llega ordenExistente (+ sus productos en ordenInicial) y solo se cobra
+function PasarelaPagoVista({
+  ordenExistente = null,
+  ordenInicial = null,
+  subtotalInicial = null,
+}) {
   const location = useLocation();
   const navigate = useNavigate();
 
+  // Mesa de esta venta (la del carrito, o la de la cuenta abierta que se cobra)
+  const mesa = ordenExistente ? ordenExistente.mesa : leerContexto().mesa;
+
   const orden =
+    ordenInicial ||
     location.state?.orden ||
     JSON.parse(sessionStorage.getItem("orden_en_curso") || "[]");
   const subtotal =
-    location.state?.subtotal ||
-    Number(sessionStorage.getItem("subtotal_en_curso") || 0);
+    subtotalInicial ??
+    (location.state?.subtotal ||
+      Number(sessionStorage.getItem("subtotal_en_curso") || 0));
 
   useEffect(() => {
     if (orden.length === 0) {
       navigate("/");
-    } else {
-      sessionStorage.setItem("orden_en_curso", JSON.stringify(orden));
-      sessionStorage.setItem("subtotal_en_curso", subtotal.toString());
+      return;
     }
-  }, [orden, subtotal, navigate]);
+    // Al cobrar una cuenta abierta no se toca el carrito de la pantalla de pedidos
+    if (ordenExistente) return;
+
+    sessionStorage.setItem("orden_en_curso", JSON.stringify(orden));
+    sessionStorage.setItem("subtotal_en_curso", subtotal.toString());
+  }, [orden, subtotal, navigate, ordenExistente]);
 
   const [confirmando, setConfirmando] = useState(false);
   const [tipoPropina, setTipoPropina] = useState("ninguna");
@@ -262,34 +288,53 @@ function PasarelaPago() {
     setConfirmando(true);
 
     try {
-      // 1. Construir el payload de la orden (sin cambios)
-      const productosPayload = [];
-      orden.forEach((item) => {
-        productosPayload.push({
-          producto_id: item.id,
-          cantidad: item.cantidad,
-        });
-        const extrasAgrupados = {};
-        item.extras.forEach((ext) => {
-          extrasAgrupados[ext.id] = (extrasAgrupados[ext.id] || 0) + 1;
-        });
-        Object.entries(extrasAgrupados).forEach(([extId, qty]) => {
-          productosPayload.push({
-            producto_id: extId,
-            cantidad: item.cantidad * qty,
-          });
-        });
-      });
+      let ordenId;
+      let idempotencyKey;
 
-      const payloadOrden = { productos: productosPayload };
+      if (ordenExistente) {
+        // Cuenta abierta: la orden ya existe. Si no es el reintento de un cobro ya
+        // empezado, se revisa que siga igual a lo que se está cobrando.
+        if (!esReintento(ordenExistente.id, subtotal)) {
+          const actual = await obtenerOrden(ordenExistente.id);
 
-      // 2. Crear la orden en MS de Órdenes, o reutilizar la del intento anterior
-      //    si el pedido no cambió (así un reintento no duplica la venta)
-      const { ordenId, idempotencyKey } = await prepararVenta({
-        payloadOrden,
-        crearOrden,
-        cancelarOrden,
-      });
+          if (actual.estado === "CANCELADA" || actual.estado_pago === "PAGADA") {
+            throw Object.assign(
+              new Error(
+                "Esta orden ya no se puede cobrar: fue cancelada o ya está pagada",
+              ),
+              { status: 409 },
+            );
+          }
+          if (Number(actual.subtotal) !== subtotal) {
+            throw Object.assign(
+              new Error(
+                "La orden cambió mientras la cobrabas (le agregaron productos). Vuelve a la mesa y cobra de nuevo",
+              ),
+              { status: 409 },
+            );
+          }
+        }
+
+        ({ ordenId, idempotencyKey } = intentoParaOrdenExistente({
+          ordenId: ordenExistente.id,
+          subtotal,
+        }));
+      } else {
+        // 1. Construir el payload de la orden
+        const payloadOrden = { productos: armarProductos(orden) };
+        if (mesa !== null) payloadOrden.mesa = mesa;
+
+        // 2. Crear la orden en MS de Órdenes, o reutilizar la del intento anterior
+        //    si el pedido no cambió (así un reintento no duplica la venta)
+        ({ ordenId, idempotencyKey } = await prepararVenta({
+          payloadOrden,
+          crearOrden,
+          cancelarOrden,
+        }));
+
+        // Las notas ("sin cebolla"...) quedan en este navegador para el panel de la mesa
+        if (mesa !== null) guardarNotas(ordenId, 1, orden);
+      }
 
       // 3. Formatear los pagos para MS de Facturación
       const pagosFormateados = [];
@@ -334,8 +379,7 @@ function PasarelaPago() {
 
       alert(mensajeExito);
 
-      sessionStorage.removeItem("orden_en_curso");
-      sessionStorage.removeItem("subtotal_en_curso");
+      if (!ordenExistente) limpiarVentaEnCurso();
       borrarIntento();
       navigate("/");
     } catch (err) {
@@ -648,7 +692,7 @@ function PasarelaPago() {
           </button>
           <div>
             <h1 className="text-xl font-bold text-slate-900 leading-tight">
-              Finalizar Venta
+              Finalizar Venta{mesa !== null ? ` · Mesa ${mesa}` : ""}
             </h1>
           </div>
         </div>
@@ -669,9 +713,9 @@ function PasarelaPago() {
             </div>
 
             <div className="overflow-y-auto pr-2 flex-1 min-h-[80px] space-y-2 mb-3">
-              {orden.map((item) => (
+              {orden.map((item, indice) => (
                 <div
-                  key={item.id}
+                  key={`${item.id}-${indice}`}
                   className="flex justify-between items-start text-sm"
                 >
                   <div>
@@ -952,6 +996,126 @@ function PasarelaPago() {
       </main>
     </div>
   );
+}
+
+// Cobrar la cuenta abierta de una mesa: se carga la orden desde el servidor y se
+// muestra la misma pantalla de cobro con sus productos.
+function CobrarOrdenAbierta({ ordenExistente }) {
+  const navigate = useNavigate();
+  const [estado, setEstado] = useState({ cargando: true, error: "", orden: null });
+
+  useEffect(() => {
+    let activo = true;
+
+    obtenerOrden(ordenExistente.id)
+      .then((orden) => {
+        if (activo) setEstado({ cargando: false, error: "", orden });
+      })
+      .catch((err) => {
+        if (activo) {
+          setEstado({
+            cargando: false,
+            error:
+              typeof err === "string"
+                ? err
+                : err?.message || "No se pudo cargar la orden",
+            orden: null,
+          });
+        }
+      });
+
+    return () => {
+      activo = false;
+    };
+  }, [ordenExistente.id]);
+
+  // Los productos de todas las tandas, sumando los repetidos
+  const items = useMemo(() => {
+    const lineas = estado.orden?.detalle || [];
+    const agrupados = new Map();
+
+    lineas.forEach((linea) => {
+      const clave = `${linea.producto_id}-${linea.precio_unitario}`;
+      const existente = agrupados.get(clave);
+
+      if (existente) {
+        existente.cantidad += Number(linea.cantidad);
+      } else {
+        agrupados.set(clave, {
+          id: linea.producto_id,
+          nombre: linea.nombre_producto,
+          precio: Number(linea.precio_unitario),
+          cantidad: Number(linea.cantidad),
+          extras: [],
+          sin: [],
+        });
+      }
+    });
+
+    return [...agrupados.values()];
+  }, [estado.orden]);
+
+  const datosOrden = useMemo(
+    () =>
+      estado.orden
+        ? {
+            id: estado.orden.id,
+            mesa: estado.orden.mesa ?? null,
+            codigo: estado.orden.codigo,
+          }
+        : null,
+    [estado.orden],
+  );
+
+  if (estado.cargando) {
+    return (
+      <div className="flex flex-col items-center justify-center py-24 text-slate-400">
+        <Loader2 className="w-8 h-8 animate-spin mb-4" />
+        <p className="text-sm">Cargando la cuenta...</p>
+      </div>
+    );
+  }
+
+  const noSePuedeCobrar =
+    estado.orden &&
+    (estado.orden.estado === "CANCELADA" ||
+      estado.orden.estado_pago === "PAGADA");
+
+  if (estado.error || noSePuedeCobrar) {
+    return (
+      <div className="max-w-md mx-auto py-16 text-center space-y-4">
+        <p className="text-slate-600">
+          {estado.error ||
+            "Esta orden ya no se puede cobrar: fue cancelada o ya está pagada."}
+        </p>
+        <button
+          onClick={() => navigate("/")}
+          className="rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-700 cursor-pointer"
+        >
+          Volver a las mesas
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <PasarelaPagoVista
+      ordenExistente={datosOrden}
+      ordenInicial={items}
+      subtotalInicial={Number(estado.orden.subtotal)}
+    />
+  );
+}
+
+function PasarelaPago() {
+  const location = useLocation();
+  const ordenExistente = location.state?.ordenExistente || null;
+
+  if (ordenExistente) {
+    return <CobrarOrdenAbierta ordenExistente={ordenExistente} />;
+  }
+
+  return <PasarelaPagoVista />;
 }
 
 export default PasarelaPago;

@@ -27,7 +27,8 @@ export async function prepararVenta({
   cancelarOrden,
   storage = sessionStorage,
 }) {
-  const firma = JSON.stringify(payloadOrden.productos);
+  // La mesa también cuenta: el mismo pedido para otra mesa es otra orden
+  const firma = JSON.stringify([payloadOrden.mesa ?? null, payloadOrden.productos]);
   let intento = leerIntento(storage);
 
   if (intento && intento.firma === firma) {
@@ -56,4 +57,31 @@ export async function prepararVenta({
   storage.setItem(CLAVE, JSON.stringify(intento));
 
   return { ordenId, idempotencyKey: intento.idempotencyKey };
+}
+
+// --- Cobrar una orden que ya existe (cuenta abierta de una mesa) ---
+// Aquí la orden no se crea ni se cancela: solo hay que recordar la clave de
+// idempotencia para que, si el cobro falla a medias, el reintento no duplique la factura.
+
+export function firmaOrdenExistente(ordenId, subtotal) {
+  return `existente:${ordenId}:${subtotal}`;
+}
+
+// ¿Este cobro es el reintento de uno que ya se había empezado?
+export function esReintento(ordenId, subtotal, storage = sessionStorage) {
+  return leerIntento(storage)?.firma === firmaOrdenExistente(ordenId, subtotal);
+}
+
+export function intentoParaOrdenExistente({ ordenId, subtotal, storage = sessionStorage }) {
+  const firma = firmaOrdenExistente(ordenId, subtotal);
+  const intento = leerIntento(storage);
+
+  if (intento && intento.firma === firma) {
+    return { ordenId, idempotencyKey: intento.idempotencyKey };
+  }
+
+  const nuevo = { firma, ordenId, idempotencyKey: crypto.randomUUID() };
+  storage.setItem(CLAVE, JSON.stringify(nuevo));
+
+  return { ordenId, idempotencyKey: nuevo.idempotencyKey };
 }

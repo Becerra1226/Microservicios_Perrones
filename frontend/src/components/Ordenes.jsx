@@ -1,7 +1,15 @@
 import { useState, useEffect } from "react";
 import { obtenerProductos } from "../API/productosApi";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useLocation } from "react-router-dom";
+import { crearOrden, agregarProductos } from "../API/ordenesApi";
 import {
+  armarProductos,
+  iniciarContexto,
+  limpiarVentaEnCurso,
+} from "../utils/pedido";
+import { guardarNotas } from "../utils/notasPedido";
+import {
+  ArrowLeft,
   Package,
   Loader2,
   Trash2,
@@ -37,7 +45,18 @@ const INGREDIENTES_REMOVIBLES = [
   "Sin huevos",
 ];
 
+const mensajeDe = (err) =>
+  typeof err === "string" ? err : err?.message || "Ocurrió un error";
+
 function Ordenes() {
+  const location = useLocation();
+
+  // Para qué es este pedido: una mesa, una cuenta abierta a la que se le agrega, o sin número.
+  // Si es otra mesa distinta de la del carrito guardado, el carrito se descarta.
+  const [contexto] = useState(() => iniciarContexto(location.state));
+  const [enviando, setEnviando] = useState(false);
+  const [errorEnvio, setErrorEnvio] = useState("");
+
   const [productos, setProductos] = useState([]);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState("");
@@ -177,6 +196,47 @@ function Ordenes() {
     }
   };
 
+  // Cuenta abierta: la orden se crea ya, se pagará al final
+  const dejarCuentaAbierta = async () => {
+    if (orden.length === 0 || enviando) return;
+    setEnviando(true);
+    setErrorEnvio("");
+    try {
+      const creada = await crearOrden({
+        productos: armarProductos(orden),
+        mesa: contexto.mesa,
+        paga_al_final: true,
+      });
+      guardarNotas(creada.orden_id, 1, orden);
+      limpiarVentaEnCurso();
+      navigate("/");
+    } catch (err) {
+      setErrorEnvio(mensajeDe(err));
+    } finally {
+      setEnviando(false);
+    }
+  };
+
+  // Agrega una tanda nueva a la cuenta abierta de la mesa
+  const agregarALaMesa = async () => {
+    if (orden.length === 0 || enviando) return;
+    setEnviando(true);
+    setErrorEnvio("");
+    try {
+      const resultado = await agregarProductos(
+        contexto.ordenId,
+        armarProductos(orden),
+      );
+      guardarNotas(contexto.ordenId, resultado.ronda, orden);
+      limpiarVentaEnCurso();
+      navigate("/");
+    } catch (err) {
+      setErrorEnvio(mensajeDe(err));
+    } finally {
+      setEnviando(false);
+    }
+  };
+
   if (cargando) {
     return (
       <div className="flex flex-col items-center justify-center py-20 text-slate-500">
@@ -203,13 +263,28 @@ function Ordenes() {
       <div className="flex flex-col lg:flex-row gap-6 items-start">
         {/* LADO IZQUIERDO: MENÚ DE PRODUCTOS */}
         <div className="flex-1 w-full space-y-6">
-          <div>
-            <h2 className="text-2xl font-semibold tracking-tight text-slate-900">
-              Tomar Orden
-            </h2>
-            <p className="text-sm text-slate-500">
-              Selecciona los productos para agregarlos a la cuenta
-            </p>
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => navigate("/")}
+              title="Volver a las mesas"
+              className="p-2 -ml-2 rounded-full hover:bg-slate-100 text-slate-500 transition-colors cursor-pointer"
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </button>
+            <div>
+              <h2 className="text-2xl font-semibold tracking-tight text-slate-900">
+                {contexto.ordenId
+                  ? `Agregar a la Mesa ${contexto.mesa}`
+                  : contexto.mesa !== null
+                    ? `Mesa ${contexto.mesa}`
+                    : "Venta sin número"}
+              </h2>
+              <p className="text-sm text-slate-500">
+                {contexto.ordenId
+                  ? `Estos productos se suman a la cuenta ${contexto.codigo || ""}`
+                  : "Selecciona los productos para agregarlos a la cuenta"}
+              </p>
+            </div>
           </div>
           <div className="flex overflow-x-auto pb-2 gap-2 scrollbar-hide">
             {CATEGORIAS_VALIDAS.map((categoria) => (
@@ -495,13 +570,48 @@ function Ordenes() {
               </span>
             </div>
 
-            <button
-              onClick={irAPago}
-              disabled={orden.length === 0}
-              className="w-full bg-slate-950 text-white py-3.5 rounded-xl font-bold shadow-md hover:bg-slate-900 focus:ring-4 focus:ring-slate-200 transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-            >
-              Proceder al Pago
-            </button>
+            {errorEnvio && (
+              <p className="mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+                {errorEnvio}
+              </p>
+            )}
+
+            {contexto.ordenId ? (
+              <button
+                onClick={agregarALaMesa}
+                disabled={orden.length === 0 || enviando}
+                className="w-full flex items-center justify-center gap-2 bg-slate-950 text-white py-3.5 rounded-xl font-bold shadow-md hover:bg-slate-900 focus:ring-4 focus:ring-slate-200 transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+              >
+                {enviando && <Loader2 className="w-4 h-4 animate-spin" />}
+                Agregar a la mesa
+              </button>
+            ) : contexto.mesa !== null ? (
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  onClick={dejarCuentaAbierta}
+                  disabled={orden.length === 0 || enviando}
+                  className="flex items-center justify-center gap-2 border-2 border-slate-900 text-slate-900 py-3.5 rounded-xl font-bold hover:bg-slate-50 transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  {enviando && <Loader2 className="w-4 h-4 animate-spin" />}
+                  Dejar cuenta abierta
+                </button>
+                <button
+                  onClick={irAPago}
+                  disabled={orden.length === 0 || enviando}
+                  className="bg-slate-950 text-white py-3.5 rounded-xl font-bold shadow-md hover:bg-slate-900 focus:ring-4 focus:ring-slate-200 transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  Cobrar ahora
+                </button>
+              </div>
+            ) : (
+              <button
+                onClick={irAPago}
+                disabled={orden.length === 0}
+                className="w-full bg-slate-950 text-white py-3.5 rounded-xl font-bold shadow-md hover:bg-slate-900 focus:ring-4 focus:ring-slate-200 transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+              >
+                Proceder al Pago
+              </button>
+            )}
           </div>
         </div>
       </div>

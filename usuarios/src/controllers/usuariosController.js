@@ -3,6 +3,15 @@ const router = express.Router();
 const bcrypt = require('bcrypt');
 const { firmar } = require('../utils/jwt');
 const usuariosModel = require('../models/usuariosModel');
+const { requireRol } = require('../middlewares/auth');
+
+// Administrar usuarios (ver, crear, editar, eliminar) es solo de ADMIN.
+// El login es la unica ruta que cualquiera puede usar.
+const soloAdmin = requireRol('ADMIN');
+router.use('/usuarios', (req, res, next) => {
+    if (req.method === 'POST' && req.path === '/login') return next();
+    return soloAdmin(req, res, next);
+});
 
 // Reglas de validación compartidas por POST y PATCH (una sola fuente de verdad)
 const REGEX_CORREO = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -152,6 +161,13 @@ router.patch('/usuarios/:id', async (req, res) => {
             });
         }
 
+        // Nadie se quita el rol de administrador a sí mismo: así siempre queda al menos uno
+        if (rol !== undefined && rol !== 'ADMIN' && String(req.usuario.sub) === String(id)) {
+            return res.status(400).json({
+                error: 'No puedes quitarte el rol de administrador a ti mismo'
+            });
+        }
+
         // Correo: solo se valida si viene (antes se exigía siempre)
         if (correo !== undefined) {
             if (!REGEX_CORREO.test(correo)) {
@@ -202,6 +218,14 @@ router.patch('/usuarios/:id', async (req, res) => {
 router.delete('/usuarios/:id', async (req, res) => {
     try {
         const id = req.params.id;
+
+        // Nadie se elimina a sí mismo: así siempre queda al menos un administrador
+        if (String(req.usuario.sub) === String(id)) {
+            return res.status(400).json({
+                error: 'No puedes eliminar tu propio usuario'
+            });
+        }
+
         var result = await usuariosModel.deleteUsuario(id);
         if (result.affectedRows === 0) {
             return res.status(404).json({

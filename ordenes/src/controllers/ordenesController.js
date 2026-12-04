@@ -2,6 +2,7 @@ const express = require("express");
 const router = express.Router();
 const axios = require("axios");
 const ordenesModel = require("../models/ordenesModel");
+const { requireRol } = require("../middlewares/auth");
 
 // Estado de servicio de la orden y estado de cobro son independientes
 const ESTADOS = ["PENDIENTE", "LISTA", "ENTREGADA", "CANCELADA"];
@@ -26,6 +27,8 @@ const REQUIERE_PAGO_PARA_ENTREGAR = true;
 const MAX_CANTIDAD = 100;
 const MAX_LINEAS = 100;
 const MAX_MESA = 255;
+// Tope de mesas que se pueden configurar desde el panel de administración
+const MAX_MESAS_CONFIGURABLES = 99;
 
 // Error con un código HTTP asociado, para responder de forma clara
 class ErrorDeServicio extends Error {
@@ -154,6 +157,16 @@ async function armarDetalle(lineas, authorization) {
 
   for (const linea of lineas) {
     const producto = catalogo.get(linea.producto_id);
+
+    // Un producto agotado (disponible = 0) no se puede pedir. Si el servicio de
+    // productos aún no tiene la columna, el campo no viene y se considera disponible.
+    if (producto.disponible === 0 || producto.disponible === false) {
+      throw new ErrorDeServicio(
+        409,
+        `El producto ${producto.nombre} está agotado`,
+      );
+    }
+
     const precioCentavos = aCentavos(producto.precio);
 
     if (!Number.isFinite(precioCentavos) || precioCentavos < 0) {
@@ -206,9 +219,12 @@ function aMesa(fila) {
 // =========================================
 // Mesas
 // =========================================
+// ?todas=1 incluye las mesas desactivadas (panel de administración)
 router.get("/mesas", async (req, res) => {
   try {
-    const filas = await ordenesModel.getMesas();
+    const filas = await ordenesModel.getMesas({
+      todas: req.query.todas === "1",
+    });
 
     res.json(filas.map(aMesa));
   } catch (error) {
@@ -216,6 +232,38 @@ router.get("/mesas", async (req, res) => {
 
     res.status(500).json({
       error: "Error al obtener las mesas",
+    });
+  }
+});
+
+// Cambia la cantidad de mesas (solo ADMIN): quedan activas de la 1 a la N.
+// No deja quitar una mesa que tenga un pedido abierto.
+router.put("/mesas/cantidad", requireRol("ADMIN"), async (req, res) => {
+  try {
+    const cantidad = aEntero((req.body || {}).cantidad);
+
+    if (!(cantidad >= 1 && cantidad <= MAX_MESAS_CONFIGURABLES)) {
+      return res.status(400).json({
+        error: `La cantidad de mesas debe ser un número entero entre 1 y ${MAX_MESAS_CONFIGURABLES}`,
+      });
+    }
+
+    await ordenesModel.fijarCantidadMesas(cantidad);
+
+    const filas = await ordenesModel.getMesas({ todas: true });
+
+    res.json(filas.map(aMesa));
+  } catch (error) {
+    if (error instanceof ordenesModel.MesasOcupadasError) {
+      return res.status(409).json({
+        error: `No se pueden quitar las mesas ${error.numeros.join(", ")}: tienen un pedido abierto`,
+      });
+    }
+
+    console.error(error);
+
+    res.status(500).json({
+      error: "Error al cambiar la cantidad de mesas",
     });
   }
 });

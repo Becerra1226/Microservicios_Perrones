@@ -108,6 +108,52 @@ function esDuplicado(error) {
   return error && (error.code === "ER_DUP_ENTRY" || error.errno === 1062);
 }
 
+// Fecha de hoy (YYYY-MM-DD) en la zona horaria de la base de datos (Colombia)
+async function getFechaHoy() {
+  const [filas] = await conection.query(
+    "SELECT DATE_FORMAT(CURDATE(), '%Y-%m-%d') AS hoy",
+  );
+  return filas[0].hoy;
+}
+
+// Resumen de ventas entre dos fechas (ambas incluidas, formato YYYY-MM-DD):
+// totales, total por método de pago y la lista de facturas.
+async function getResumenVentas(desde, hasta) {
+  const rango = "f.fecha_facturacion >= ? AND f.fecha_facturacion < DATE_ADD(?, INTERVAL 1 DAY)";
+  const valores = [desde, hasta];
+
+  const [totales] = await conection.query(
+    `SELECT COUNT(*) AS facturas,
+            COALESCE(SUM(f.subtotal), 0) AS subtotal,
+            COALESCE(SUM(f.propina), 0) AS propinas,
+            COALESCE(SUM(f.total), 0) AS total
+     FROM facturas f
+     WHERE ${rango}`,
+    valores,
+  );
+
+  const [porMetodo] = await conection.query(
+    `SELECT p.metodo_pago, COALESCE(SUM(p.valor), 0) AS total, COUNT(*) AS pagos
+     FROM pagos p
+     JOIN facturas f ON f.id = p.factura_id
+     WHERE ${rango}
+     GROUP BY p.metodo_pago
+     ORDER BY p.metodo_pago`,
+    valores,
+  );
+
+  const [lista] = await conection.query(
+    `SELECT f.id, f.codigo, f.orden_id, f.subtotal, f.propina, f.total, f.fecha_facturacion
+     FROM facturas f
+     WHERE ${rango}
+     ORDER BY f.fecha_facturacion DESC
+     LIMIT 500`,
+    valores,
+  );
+
+  return { totales: totales[0], porMetodo, lista };
+}
+
 async function emitirFactura(datos, { confirmarExterno, deshacerExterno }) {
   const { orden_id, subtotal, propina, total, pagos, idempotencyKey, endpoint } =
     datos;
@@ -193,6 +239,8 @@ module.exports = {
   getFacturas,
   getFacturaById,
   getFacturaByOrdenId,
+  getFechaHoy,
+  getResumenVentas,
   emitirFactura,
   ClaveDuplicadaError,
   OrdenYaFacturadaError,

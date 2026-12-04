@@ -13,6 +13,14 @@ const conection = mysql.createPool({
 // La mesa ya tiene una orden abierta (lo detecta el índice único mesa_activa)
 class MesaOcupadaError extends Error {}
 
+// Se quiso quitar una mesa que todavía tiene un pedido abierto
+class MesasOcupadasError extends Error {
+  constructor(numeros) {
+    super("Hay mesas ocupadas");
+    this.numeros = numeros;
+  }
+}
+
 // No se pueden agregar productos a la orden; el motivo dice por qué
 class OrdenNoModificableError extends Error {
   constructor(motivo) {
@@ -89,12 +97,54 @@ const SELECT_MESAS = `
         LEFT JOIN ordenes o ON o.mesa_activa = m.numero
 `;
 
-async function getMesas() {
+// todas = true incluye las mesas desactivadas (lo usa el panel de administración)
+async function getMesas({ todas = false } = {}) {
   const result = await conection.query(
-    `${SELECT_MESAS} WHERE m.activa = 1 ORDER BY m.numero`,
+    `${SELECT_MESAS} ${todas ? "" : "WHERE m.activa = 1"} ORDER BY m.numero`,
   );
 
   return result[0];
+}
+
+// Deja activas las mesas 1..cantidad (crea las que falten) y desactiva las demás.
+// Las mesas que se van a quitar no pueden tener un pedido abierto.
+async function fijarCantidadMesas(cantidad) {
+  const conexion = await conection.getConnection();
+
+  try {
+    await conexion.beginTransaction();
+
+    const [ocupadas] = await conexion.query(
+      `SELECT mesa_activa AS numero FROM ordenes
+       WHERE mesa_activa IS NOT NULL AND mesa_activa > ?
+       ORDER BY mesa_activa`,
+      [cantidad],
+    );
+
+    if (ocupadas.length > 0) {
+      throw new MesasOcupadasError(ocupadas.map((fila) => Number(fila.numero)));
+    }
+
+    const filas = [];
+    for (let numero = 1; numero <= cantidad; numero++) {
+      filas.push([numero, `Mesa ${numero}`]);
+    }
+
+    await conexion.query(
+      "INSERT INTO mesas (numero, nombre) VALUES ? ON DUPLICATE KEY UPDATE activa = 1",
+      [filas],
+    );
+    await conexion.query("UPDATE mesas SET activa = 0 WHERE numero > ?", [
+      cantidad,
+    ]);
+
+    await conexion.commit();
+  } catch (error) {
+    await conexion.rollback();
+    throw error;
+  } finally {
+    conexion.release();
+  }
 }
 
 async function getMesa(numero) {
@@ -378,6 +428,7 @@ module.exports = {
   getOrdenById,
   getMesas,
   getMesa,
+  fijarCantidadMesas,
   createOrdenConDetalle,
   agregarProductos,
   getDetalleOrden,
@@ -387,5 +438,6 @@ module.exports = {
   deleteOrden,
   esDuplicado,
   MesaOcupadaError,
+  MesasOcupadasError,
   OrdenNoModificableError,
 };

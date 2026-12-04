@@ -6,6 +6,7 @@ const idempotencyMiddleware = require("../middlewares/idempotency");
 const idempotencyModel = require("../models/idempotencyModel");
 
 const facturacionModel = require("../models/facturacionModel");
+const { requireRol } = require("../middlewares/auth");
 
 const METODOS_VALIDOS = ["EFECTIVO", "TARJETA", "TRANSFERENCIA"];
 const MAX_PAGOS = 10;
@@ -345,6 +346,88 @@ router.post("/facturas", idempotencyMiddleware, async (req, res) => {
 
     res.status(500).json({
       error: "Error al crear la factura",
+    });
+  }
+});
+
+// =========================================
+// Resumen de ventas (solo ADMIN)
+// GET /reportes/resumen?desde=YYYY-MM-DD&hasta=YYYY-MM-DD
+// Sin fechas: el dia de hoy. Con solo "desde": solo ese dia. Con las dos: el rango completo.
+// =========================================
+const MAX_DIAS_REPORTE = 366;
+
+// Valida un texto YYYY-MM-DD y que sea una fecha real (no 2026-02-31)
+function fechaValida(texto) {
+  if (typeof texto !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(texto)) return false;
+  const fecha = new Date(`${texto}T00:00:00Z`);
+  return !Number.isNaN(fecha.getTime()) && fecha.toISOString().slice(0, 10) === texto;
+}
+
+router.get("/reportes/resumen", requireRol("ADMIN"), async (req, res) => {
+  try {
+    const hoy = await facturacionModel.getFechaHoy();
+    const desde = req.query.desde !== undefined ? req.query.desde : hoy;
+    const hasta = req.query.hasta !== undefined ? req.query.hasta : desde;
+
+    if (!fechaValida(desde) || !fechaValida(hasta)) {
+      return res.status(400).json({
+        error: "Las fechas deben tener el formato AAAA-MM-DD",
+      });
+    }
+
+    if (desde > hasta) {
+      return res.status(400).json({
+        error: "La fecha inicial no puede ser posterior a la final",
+      });
+    }
+
+    const dias =
+      (new Date(`${hasta}T00:00:00Z`) - new Date(`${desde}T00:00:00Z`)) / 86400000 + 1;
+
+    if (dias > MAX_DIAS_REPORTE) {
+      return res.status(400).json({
+        error: `El rango no puede pasar de ${MAX_DIAS_REPORTE} días`,
+      });
+    }
+
+    const { totales, porMetodo, lista } = await facturacionModel.getResumenVentas(desde, hasta);
+
+    // Todos los métodos aparecen, aunque no hayan tenido ventas
+    const metodos = {};
+    for (const metodo of METODOS_VALIDOS) {
+      metodos[metodo] = { total: 0, pagos: 0 };
+    }
+    for (const fila of porMetodo) {
+      metodos[fila.metodo_pago] = {
+        total: Number(fila.total),
+        pagos: Number(fila.pagos),
+      };
+    }
+
+    res.json({
+      desde,
+      hasta,
+      facturas: Number(totales.facturas),
+      subtotal: Number(totales.subtotal),
+      propinas: Number(totales.propinas),
+      total: Number(totales.total),
+      por_metodo: metodos,
+      lista: lista.map((f) => ({
+        id: Number(f.id),
+        codigo: f.codigo,
+        orden_id: Number(f.orden_id),
+        subtotal: Number(f.subtotal),
+        propina: Number(f.propina),
+        total: Number(f.total),
+        fecha_facturacion: f.fecha_facturacion,
+      })),
+    });
+  } catch (error) {
+    console.error(error);
+
+    res.status(500).json({
+      error: "Error al obtener el resumen de ventas",
     });
   }
 });

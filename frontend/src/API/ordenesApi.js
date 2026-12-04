@@ -1,5 +1,5 @@
 // src/api/ordenesApi.js
-import { crearCliente } from './http';
+import { crearCliente, errorDeApi } from './http';
 
 // Usamos la variable de entorno de Vite, con un respaldo al puerto 3002 sin el '/api'
 const api = crearCliente(import.meta.env.VITE_API_ORDENES || 'http://localhost:3002');
@@ -88,5 +88,27 @@ export const agregarProductos = async (id, productos) => {
     return respuesta.data;
   } catch (error) {
     throw error.response?.data?.error || 'Error al agregar los productos';
+  }
+};
+
+// --- Administración de mesas (solo ADMIN) ---
+
+// Todas las mesas, también las desactivadas
+export const obtenerTodasLasMesas = async () => {
+  try {
+    const respuesta = await api.get('/mesas', { params: { todas: 1 } });
+    return respuesta.data;
+  } catch (error) {
+    throw errorDeApi(error, 'Error al obtener las mesas');
+  }
+};
+
+// Deja activas las mesas 1..cantidad (409 si alguna que se quita tiene un pedido abierto)
+export const fijarCantidadMesas = async (cantidad) => {
+  try {
+    const respuesta = await api.put('/mesas/cantidad', { cantidad });
+    return respuesta.data;
+  } catch (error) {
+    throw errorDeApi(error, 'Error al cambiar la cantidad de mesas');
   }
 };

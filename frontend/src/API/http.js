@@ -37,3 +37,19 @@ export const crearCliente = (baseURL) => {
 
   return cliente;
 };
+
+// Los datos del usuario con sesión (nombre, rol...), o null si no hay sesión
+export const obtenerUsuarioSesion = () => {
+  try {
+    return JSON.parse(localStorage.getItem(CLAVE_SESION));
+  } catch {
+    return null;
+  }
+};
+
+// Convierte un error de axios en un Error con el mensaje del servidor
+// (o el mensaje por defecto) y el código HTTP en .status
+export const errorDeApi = (error, mensajePorDefecto) =>
+  Object.assign(new Error(error.response?.data?.error || mensajePorDefecto), {
+    status: error.response?.status,
+  });

@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { obtenerProductos } from "../API/productosApi";
+import { estaDisponible } from "../utils/formato";
 import { useNavigate, useLocation } from "react-router-dom";
 import { crearOrden, agregarProductos } from "../API/ordenesApi";
 import {
@@ -84,7 +85,8 @@ function Ordenes() {
     const cargarDatos = async () => {
       try {
         const data = await obtenerProductos();
-        setProductos(data);
+        // Los productos agotados no se pueden pedir: no aparecen
+        setProductos(data.filter(estaDisponible));
       } catch (err) {
         setError(err.message || "Error al cargar los productos");
       } finally {

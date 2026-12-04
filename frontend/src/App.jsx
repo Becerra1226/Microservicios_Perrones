@@ -11,6 +11,7 @@ import Mesas from "./components/Mesas";
 import Ordenes from "./components/Ordenes";
 import PasarelaPago from "./components/PasarelaPago";
 import Entregas from "./components/Entregas";
+import Admin from "./components/admin/Admin";
 import { ShieldCheck, LogOut } from "lucide-react";
 
 // Estilo de los enlaces del menú: resaltado el de la página actual
@@ -58,6 +59,9 @@ function App() {
     return <Login onLoginSuccess={manejarLogin} aviso={avisoSesion} />;
   }
 
+  // El panel de administración solo lo ve el ADMIN (el servidor también lo exige)
+  const esAdmin = usuarioLogueado.rol === "ADMIN";
+
   return (
     <Router>
       <div className="min-h-screen bg-slate-50 text-slate-800 antialiased flex flex-col font-sans">
@@ -74,6 +78,11 @@ function App() {
             <NavLink to="/entregas" className={claseEnlace}>
               Entregas
             </NavLink>
+            {esAdmin && (
+              <NavLink to="/admin" className={claseEnlace}>
+                Administración
+              </NavLink>
+            )}
           </nav>
           <div className="flex items-center gap-6 text-sm text-slate-500">
             <span className="font-medium text-slate-900">
@@ -96,6 +105,7 @@ function App() {
             {/* NUEVA RUTA: Agregamos la ruta para que React Router sepa dónde ir */}
             <Route path="/pago" element={<PasarelaPago />} />
             <Route path="/entregas" element={<Entregas />} />
+            {esAdmin && <Route path="/admin/*" element={<Admin />} />}
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </main>

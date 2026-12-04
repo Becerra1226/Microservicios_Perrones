@@ -1,4 +1,4 @@
-import { crearCliente } from "./http";
+import { crearCliente, errorDeApi } from "./http";
 
 // Base URL configurada en el .env
 const apiFacturacion = crearCliente(
@@ -20,5 +20,17 @@ export const crearFactura = async (payload, idempotencyKey) => {
       new Error(error.response?.data?.error || "Error al procesar la facturación"),
       { status: error.response?.status },
     );
+  }
+};
+
+// Resumen de ventas entre dos fechas AAAA-MM-DD (solo ADMIN)
+export const obtenerResumenVentas = async (desde, hasta) => {
+  try {
+    const response = await apiFacturacion.get("/reportes/resumen", {
+      params: { desde, hasta },
+    });
+    return response.data;
+  } catch (error) {
+    throw errorDeApi(error, "Error al obtener el resumen de ventas");
   }
 };

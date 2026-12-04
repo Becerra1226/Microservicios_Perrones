@@ -7,76 +7,19 @@ const idempotencyModel = require("../models/idempotencyModel");
 
 const facturacionModel = require("../models/facturacionModel");
 const { requireRol } = require("../middlewares/auth");
+const {
+  METODOS_VALIDOS,
+  MAX_PESOS,
+  ErrorDeServicio,
+  aPesos,
+  formatoPesos,
+  opcionesOrdenes,
+  obtenerOrden,
+  obtenerTurnoAbierto,
+  errorDeOrdenes,
+} = require("../utils/servicios");
 
-const METODOS_VALIDOS = ["EFECTIVO", "TARJETA", "TRANSFERENCIA"];
 const MAX_PAGOS = 10;
-// decimal(10,2) admite hasta 99.999.999,99; en pesos enteros el tope es este
-const MAX_PESOS = 99999999;
-
-// Error con un código HTTP asociado, para responder de forma clara
-class ErrorDeServicio extends Error {
-  constructor(status, mensaje) {
-    super(mensaje);
-    this.status = status;
-  }
-}
-
-// En Colombia no se manejan centavos: todos los valores son pesos enteros.
-// Acepta un número entero o un texto de solo dígitos ("25000"); lo demás es NaN.
-function aPesos(valor) {
-  let n = NaN;
-  if (typeof valor === "number") n = valor;
-  else if (typeof valor === "string" && /^\d+$/.test(valor.trim())) {
-    n = Number(valor.trim());
-  }
-  return Number.isSafeInteger(n) ? n : NaN;
-}
-
-const formatoPesos = (n) => `$${n.toLocaleString("es-CO")}`;
-
-// Traduce un error de axios al hablar con el MS Órdenes
-function errorDeOrdenes(error) {
-  const status = error.response?.status;
-  const mensaje = error.response?.data?.error;
-
-  if (status === 401) {
-    return new ErrorDeServicio(401, "La sesión expiró, inicia sesión de nuevo");
-  }
-  if (status === 404) {
-    return new ErrorDeServicio(404, mensaje || "Orden no encontrada");
-  }
-  if (status === 409) {
-    return new ErrorDeServicio(
-      409,
-      mensaje || "La orden no se puede facturar en su estado actual",
-    );
-  }
-  if (!error.response) {
-    return new ErrorDeServicio(503, "El servicio de órdenes no está disponible");
-  }
-  return new ErrorDeServicio(502, "Error al consultar el servicio de órdenes");
-}
-
-const opcionesOrdenes = (authorization) => ({
-  headers: { Authorization: authorization },
-  timeout: 5000,
-});
-
-async function obtenerOrden(orden_id, authorization) {
-  try {
-    const respuesta = await axios.get(
-      `${process.env.ORDENES_URL}/ordenes/${orden_id}`,
-      opcionesOrdenes(authorization),
-    );
-    if (!respuesta.data || typeof respuesta.data !== "object") {
-      throw new ErrorDeServicio(404, "Orden no encontrada");
-    }
-    return respuesta.data;
-  } catch (error) {
-    if (error instanceof ErrorDeServicio) throw error;
-    throw errorDeOrdenes(error);
-  }
-}
 
 // Cambia el estado de pago de la orden en el MS Órdenes. Lanza el error de axios si
 // falla: el que llama decide qué hacer. Al marcar PAGADA se envía el subtotal cobrado:
@@ -121,27 +64,6 @@ async function marcarOrdenPagada(orden_id, authorization, subtotal) {
       await revertirPagoEnOrdenes(orden_id, authorization);
     }
     throw errorDeOrdenes(error);
-  }
-}
-
-// Turno abierto de quien cobra (MS Turnos). Sin turno abierto no se puede cobrar:
-// así todo el dinero queda dentro de un cierre de caja.
-async function obtenerTurnoAbierto(authorization) {
-  try {
-    const respuesta = await axios.get(`${process.env.TURNOS_URL}/turnos/actual`, {
-      headers: { Authorization: authorization },
-      timeout: 5000,
-    });
-    return respuesta.data?.turno || null;
-  } catch (error) {
-    if (error.response?.status === 401) {
-      throw new ErrorDeServicio(401, "La sesión expiró, inicia sesión de nuevo");
-    }
-    if (!error.response) {
-      throw new ErrorDeServicio(503, "El servicio de turnos no está disponible");
-    }
-    console.error(error.response?.data || error.message);
-    throw new ErrorDeServicio(502, "Error al consultar el turno");
   }
 }
 
@@ -392,7 +314,7 @@ router.post("/facturas", idempotencyMiddleware, async (req, res) => {
 // =========================================
 // Da forma al resumen que devuelve el modelo: todos los métodos aparecen, aunque no
 // hayan tenido ventas, y los valores salen como números.
-function formatearResumen({ totales, porMetodo, lista }) {
+function formatearResumen({ totales, porMetodo, lista, devoluciones, pendientes }) {
   const metodos = {};
   for (const metodo of METODOS_VALIDOS) {
     metodos[metodo] = { total: 0, pagos: 0, facturas: 0 };
@@ -405,12 +327,42 @@ function formatearResumen({ totales, porMetodo, lista }) {
     };
   }
 
+  // Dinero devuelto a clientes (anulaciones y devoluciones parciales ya confirmadas)
+  const devueltoPorMetodo = {};
+  for (const metodo of METODOS_VALIDOS) {
+    devueltoPorMetodo[metodo] = { total: 0, cantidad: 0 };
+  }
+  for (const fila of devoluciones?.porMetodo || []) {
+    devueltoPorMetodo[fila.metodo_pago] = {
+      total: Number(fila.total),
+      cantidad: Number(fila.cantidad),
+    };
+  }
+  const listaDevoluciones = (devoluciones?.lista || []).map((d) => ({
+    id: Number(d.id),
+    factura_id: Number(d.factura_id),
+    factura_codigo: d.factura_codigo,
+    tipo: d.tipo,
+    motivo: d.motivo,
+    valor: Number(d.valor_devolver),
+    metodo_devolucion: d.metodo_devolucion,
+    devuelto_en: d.devuelto_en,
+    devuelto_por_nombre: d.devuelto_por_nombre,
+  }));
+
   return {
     facturas: Number(totales.facturas),
     subtotal: Number(totales.subtotal),
     propinas: Number(totales.propinas),
     total: Number(totales.total),
     por_metodo: metodos,
+    devoluciones: {
+      total: listaDevoluciones.reduce((suma, d) => suma + d.valor, 0),
+      cantidad: Object.values(devueltoPorMetodo).reduce((suma, m) => suma + m.cantidad, 0),
+      por_metodo: devueltoPorMetodo,
+      lista: listaDevoluciones,
+    },
+    solicitudes_pendientes: Number(pendientes || 0),
     lista: lista.map((f) => ({
       id: Number(f.id),
       codigo: f.codigo,
@@ -418,10 +370,19 @@ function formatearResumen({ totales, porMetodo, lista }) {
       subtotal: Number(f.subtotal),
       propina: Number(f.propina),
       total: Number(f.total),
+      estado: f.estado || "EMITIDA",
       fecha_facturacion: f.fecha_facturacion,
       pagos: (f.pagos || []).map((p) => ({
         metodo_pago: p.metodo_pago,
         valor: Number(p.valor),
+      })),
+      solicitudes: (f.solicitudes || []).map((s) => ({
+        id: Number(s.id),
+        tipo: s.tipo,
+        estado: s.estado,
+        valor_devolver: Number(s.valor_devolver),
+        devuelto: Boolean(s.devuelto),
+        aplicada: Boolean(s.aplicada),
       })),
     })),
   };

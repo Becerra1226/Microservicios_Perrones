@@ -118,7 +118,10 @@ async function getFechaHoy() {
 
 // Resumen de ventas con filtros opcionales (todos los que se den se combinan con AND):
 //   desde / hasta (YYYY-MM-DD, ambas incluidas), turnoId, usuarioId.
-// Devuelve totales, total por método de pago y la lista de facturas (máx. 500).
+// Devuelve totales, total por método de pago y la lista de facturas (máx. 500), más las
+// devoluciones de dinero confirmadas (se cuentan donde se entregaron, no donde se vendió)
+// y cuántas solicitudes quedan pendientes. Una factura anulada sigue contando como venta
+// del turno donde se cobró: la devolución es la que la compensa.
 async function getResumen({ desde, hasta, turnoId, usuarioId }) {
   const condiciones = [];
   const valores = [];
@@ -163,7 +166,8 @@ async function getResumen({ desde, hasta, turnoId, usuarioId }) {
   );
 
   const [lista] = await conection.query(
-    `SELECT f.id, f.codigo, f.orden_id, f.subtotal, f.propina, f.total, f.fecha_facturacion
+    `SELECT f.id, f.codigo, f.orden_id, f.subtotal, f.propina, f.total, f.estado,
+            f.fecha_facturacion
      FROM facturas f
      WHERE ${where}
      ORDER BY f.fecha_facturacion DESC
@@ -188,7 +192,82 @@ async function getResumen({ desde, hasta, turnoId, usuarioId }) {
   }
   for (const f of lista) f.pagos = pagosPorFactura[f.id] || [];
 
-  return { totales: totales[0], porMetodo, lista };
+  // Solicitudes (anulaciones, cambios y devoluciones) de cada factura de la lista
+  const solicitudesPorFactura = {};
+  if (lista.length > 0) {
+    const [solicitudes] = await conection.query(
+      `SELECT id, factura_id, tipo, estado, valor_devolver, devuelto, aplicada
+       FROM solicitudes WHERE factura_id IN (?) ORDER BY id`,
+      [lista.map((f) => f.id)],
+    );
+    for (const s of solicitudes) (solicitudesPorFactura[s.factura_id] ||= []).push(s);
+  }
+  for (const f of lista) f.solicitudes = solicitudesPorFactura[f.id] || [];
+
+  // Devoluciones confirmadas: por la fecha, el turno o el usuario que las ENTREGÓ.
+  // Pendientes: solicitudes sin resolver creadas en esa fecha / turno / por ese usuario.
+  const condDev = ["s.devuelto = 1"];
+  const valDev = [];
+  const condPend = ["s.estado = 'PENDIENTE'"];
+  const valPend = [];
+
+  if (desde !== undefined && hasta !== undefined) {
+    condDev.push("s.devuelto_en >= ? AND s.devuelto_en < DATE_ADD(?, INTERVAL 1 DAY)");
+    valDev.push(desde, hasta);
+    condPend.push("s.creada_en >= ? AND s.creada_en < DATE_ADD(?, INTERVAL 1 DAY)");
+    valPend.push(desde, hasta);
+  }
+  if (turnoId !== undefined) {
+    condDev.push("s.devuelto_turno_id = ?");
+    valDev.push(turnoId);
+    condPend.push("s.turno_id = ?");
+    valPend.push(turnoId);
+  }
+  if (usuarioId !== undefined) {
+    condDev.push("s.devuelto_por_id = ?");
+    valDev.push(usuarioId);
+    condPend.push("s.solicitado_por_id = ?");
+    valPend.push(usuarioId);
+  }
+
+  let devolucionesPorMetodo = [];
+  let devolucionesLista = [];
+  let pendientes = 0;
+  if (condiciones.length > 0) {
+    [devolucionesPorMetodo] = await conection.query(
+      `SELECT s.metodo_devolucion AS metodo_pago, COALESCE(SUM(s.valor_devolver), 0) AS total,
+              COUNT(*) AS cantidad
+       FROM solicitudes s
+       WHERE ${condDev.join(" AND ")}
+       GROUP BY s.metodo_devolucion`,
+      valDev,
+    );
+
+    [devolucionesLista] = await conection.query(
+      `SELECT s.id, s.factura_id, f.codigo AS factura_codigo, s.tipo, s.motivo, s.valor_devolver,
+              s.metodo_devolucion, s.devuelto_en, s.devuelto_por_nombre
+       FROM solicitudes s
+       JOIN facturas f ON f.id = s.factura_id
+       WHERE ${condDev.join(" AND ")}
+       ORDER BY s.devuelto_en DESC, s.id DESC
+       LIMIT 200`,
+      valDev,
+    );
+
+    const [filaPendientes] = await conection.query(
+      `SELECT COUNT(*) AS pendientes FROM solicitudes s WHERE ${condPend.join(" AND ")}`,
+      valPend,
+    );
+    pendientes = filaPendientes[0].pendientes;
+  }
+
+  return {
+    totales: totales[0],
+    porMetodo,
+    lista,
+    devoluciones: { porMetodo: devolucionesPorMetodo, lista: devolucionesLista },
+    pendientes,
+  };
 }
 
 // Resumen de ventas entre dos fechas (ambas incluidas, formato YYYY-MM-DD)

@@ -4,6 +4,7 @@ const express = require("express");
 const morgan = require("morgan");
 const cors = require("cors");
 const facturacionController = require("./controllers/facturacionController");
+const solicitudesController = require("./controllers/solicitudesController");
 const { requireAuth } = require("./middlewares/auth");
 const { getSecret } = require("./utils/jwt");
 
@@ -23,6 +24,7 @@ app.use(express.json());
 app.use(requireAuth());
 
 app.use(facturacionController);
+app.use(solicitudesController);
 
 const PORT = process.env.PORT || 3004;
 

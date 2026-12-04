@@ -5,7 +5,7 @@
 --   docker cp scripts\consistencia.sql perrones_db:/tmp/consistencia.sql
 --   docker exec perrones_db sh -c "mysql -uroot -t < /tmp/consistencia.sql"
 --
--- Lo ideal es que las consultas 1 a 10 devuelvan 0 filas (la 11 y la 12 son solo informativas).
+-- Lo ideal es que las consultas 1 a 11 devuelvan 0 filas (la 12 y la 13 son solo informativas).
 SET NAMES utf8mb4;
 
 SELECT '1. Ordenes PAGADA sin factura (el caso [CRITICO] de los logs)' AS revision;
@@ -68,13 +68,19 @@ FROM ordenes.mesas m
 JOIN ordenes.ordenes o ON o.mesa_activa = m.numero
 WHERE o.estado = 'ENTREGADA' AND o.estado_pago = 'PAGADA';
 
-SELECT '11. (informativo) Ordenes por estado' AS revision;
+SELECT '11. Pedidos abiertos en mesas desactivadas (no aparecen en el tablero)' AS revision;
+SELECT m.numero, o.id, o.codigo, o.estado, o.estado_pago
+FROM ordenes.mesas m
+JOIN ordenes.ordenes o ON o.mesa_activa = m.numero
+WHERE m.activa = 0;
+
+SELECT '12. (informativo) Ordenes por estado' AS revision;
 SELECT estado, estado_pago, COUNT(*) AS cantidad
 FROM ordenes.ordenes
 GROUP BY estado, estado_pago
 ORDER BY estado, estado_pago;
 
-SELECT '12. (informativo) Mesas ocupadas ahora' AS revision;
+SELECT '13. (informativo) Mesas ocupadas ahora' AS revision;
 SELECT m.numero, o.codigo, o.estado, o.estado_pago, o.paga_al_final, o.total
 FROM ordenes.mesas m
 JOIN ordenes.ordenes o ON o.mesa_activa = m.numero

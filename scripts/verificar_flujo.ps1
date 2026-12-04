@@ -10,6 +10,8 @@
       -Limpiar     al terminar borra de la base de datos lo que creo la prueba
 
   La seccion de mesas usa UNA mesa libre del tablero (si no hay ninguna libre se omite).
+  La seccion del panel de administracion crea y borra al final un producto y un usuario
+  CAJERO de prueba, y sube y baja la cantidad de mesas (queda como estaba).
 
   IMPORTANTE: crea ordenes y facturas de PRUEBA en tu base de datos real.
   Al final imprime (y guarda en scripts\limpiar_pruebas.sql) el SQL para borrarlas.
@@ -340,7 +342,142 @@ Check "GET /ordenes?estado=PENDIENTE,LISTA -> 200" ((Invoke-Api "GET" "$OrdenesU
 Check "GET /ordenes?estado=INVENTADO -> 400" ((Invoke-Api "GET" "$OrdenesUrl/ordenes?estado=INVENTADO" $null $token $null).Status -eq 400)
 Check "GET /mesas/999 -> 404" ((Obtener-Mesa $token 999).Status -eq 404)
 
-Titulo "11. Coherencia de TODOS los datos (ordenes vs facturas)"
+Titulo "11. Panel de administracion: productos, usuarios, mesas y ventas"
+$lista = Invoke-Api "GET" "$ProductosUrl/productos" $null $token $null
+Check "los productos traen el campo disponible" ($null -ne (@($lista.Data)[0].PSObject.Properties["disponible"])) "Falta la columna: aplica la migracion 003"
+
+# --- productos ---
+$np = Invoke-Api "POST" "$ProductosUrl/productos" @{ nombre = "ZZ prueba del panel"; precio = 12345; categoria = "Extras"; descripcion = "se borra al final"; imagen = "" } $token $null
+Check "crear producto (ADMIN) -> 201" ($np.Status -eq 201) ("estado " + $np.Status + " " + $np.Text)
+if ($np.Status -eq 201) {
+  $npId = [int]$np.Data.producto.id
+  Check "precio con decimales -> 400" ((Invoke-Api "POST" "$ProductosUrl/productos" @{ nombre = "ZZ x"; precio = 100.5; categoria = "Extras" } $token $null).Status -eq 400)
+  Check "precio 0 -> 400" ((Invoke-Api "POST" "$ProductosUrl/productos" @{ nombre = "ZZ x"; precio = 0; categoria = "Extras" } $token $null).Status -eq 400)
+  Check "categoria inventada -> 400" ((Invoke-Api "POST" "$ProductosUrl/productos" @{ nombre = "ZZ x"; precio = 100; categoria = "Otra" } $token $null).Status -eq 400)
+  Check "editar sin ningun campo -> 400" ((Invoke-Api "PATCH" "$ProductosUrl/productos/$npId" @{} $token $null).Status -eq 400)
+  Check "editar un producto que no existe -> 404" ((Invoke-Api "PATCH" "$ProductosUrl/productos/99999999" @{ precio = 500 } $token $null).Status -eq 404)
+  Check "cambiar el precio -> 200" ((Invoke-Api "PATCH" "$ProductosUrl/productos/$npId" @{ precio = 15000 } $token $null).Status -eq 200)
+  Check "el precio quedo en 15000" ([int](Invoke-Api "GET" "$ProductosUrl/productos/$npId" $null $token $null).Data.precio -eq 15000)
+  Check "marcar agotado -> 200" ((Invoke-Api "PATCH" "$ProductosUrl/productos/$npId" @{ disponible = $false } $token $null).Status -eq 200)
+  Check "queda con disponible = 0" ([int](Invoke-Api "GET" "$ProductosUrl/productos/$npId" $null $token $null).Data.disponible -eq 0)
+  $oa = Nueva-Orden $token $npId 1
+  Check "pedir un producto agotado -> 409" ($oa.Status -eq 409) ("estado " + $oa.Status + " " + $oa.Text)
+  Check "volver a venderlo -> 200" ((Invoke-Api "PATCH" "$ProductosUrl/productos/$npId" @{ disponible = $true } $token $null).Status -eq 200)
+  $ob = Nueva-Orden $token $npId 1
+  Check "ya disponible, se puede pedir -> 201" ($ob.Status -eq 201) ("estado " + $ob.Status + " " + $ob.Text)
+  if ($ob.Status -eq 201) { $null = Cambiar-Estado $token ([int64]$ob.Data.orden_id) "CANCELADA" }
+  Check "eliminar el producto de prueba -> 200" ((Invoke-Api "DELETE" "$ProductosUrl/productos/$npId" $null $token $null).Status -eq 200)
+  Check "ya no existe (GET -> 404)" ((Invoke-Api "GET" "$ProductosUrl/productos/$npId" $null $token $null).Status -eq 404)
+  Check "eliminarlo otra vez -> 404" ((Invoke-Api "DELETE" "$ProductosUrl/productos/$npId" $null $token $null).Status -eq 404)
+}
+
+# --- usuarios y permisos (un CAJERO de prueba) ---
+$correoCj = "cajero.prueba.panel@perrones.local"
+$passCj = "Cajero123!"
+$cjId = 0
+$uc = Invoke-Api "POST" "$UsuariosUrl/usuarios" @{ nombre = "Prueba"; apellido = "Panel"; correo = $correoCj; telefono = "3000000000"; password = $passCj; rol = "CAJERO" } $token $null
+if ($uc.Status -eq 201) {
+  $cjId = [int]$uc.Data.insertId
+} else {
+  # quedo de una prueba anterior que se corto: se reutiliza
+  $previo = @((Invoke-Api "GET" "$UsuariosUrl/usuarios" $null $token $null).Data) | Where-Object { $_.correo -eq $correoCj } | Select-Object -First 1
+  if ($previo) { $cjId = [int]$previo.id }
+}
+Check "crear usuario CAJERO (ADMIN) -> 201" ($uc.Status -eq 201) ("estado " + $uc.Status + " " + $uc.Text)
+Check "contrasena floja al crear usuario -> 400" ((Invoke-Api "POST" "$UsuariosUrl/usuarios" @{ nombre = "Prueba"; apellido = "Panel"; correo = "otro.prueba.panel@perrones.local"; telefono = "3000000001"; password = "abc"; rol = "CAJERO" } $token $null).Status -eq 400)
+$lc = Invoke-Api "POST" "$UsuariosUrl/usuarios/login" @{ correo = $correoCj; password = $passCj } $null $null
+Check "el cajero inicia sesion" (($lc.Status -eq 200) -and ($lc.Data.rol -eq "CAJERO")) ("estado " + $lc.Status + " " + $lc.Text)
+if (($lc.Status -eq 200) -and $lc.Data.token) {
+  $tc = $lc.Data.token
+  Check "cajero: ver productos -> 200" ((Invoke-Api "GET" "$ProductosUrl/productos" $null $tc $null).Status -eq 200)
+  # Estas pruebas usan datos invalidos o inexistentes a proposito: si el permiso fallara
+  # no se danya nada real (daria 400 o 404 en vez de 403 y la prueba marcaria FALLA).
+  Check "cajero: crear producto -> 403" ((Invoke-Api "POST" "$ProductosUrl/productos" @{ nombre = "ZZ no"; precio = 0; categoria = "Extras" } $tc $null).Status -eq 403)
+  Check "cajero: editar producto -> 403" ((Invoke-Api "PATCH" "$ProductosUrl/productos/99999999" @{ disponible = $true } $tc $null).Status -eq 403)
+  Check "cajero: borrar producto -> 403" ((Invoke-Api "DELETE" "$ProductosUrl/productos/99999999" $null $tc $null).Status -eq 403)
+  Check "cajero: ver usuarios -> 403" ((Invoke-Api "GET" "$UsuariosUrl/usuarios" $null $tc $null).Status -eq 403)
+  Check "cajero: crear usuario -> 403" ((Invoke-Api "POST" "$UsuariosUrl/usuarios" @{ nombre = "No"; apellido = "No"; correo = "no@perrones.local"; telefono = "1"; password = "abc"; rol = "CAJERO" } $tc $null).Status -eq 403)
+  Check "cajero: cambiar la cantidad de mesas -> 403" ((Invoke-Api "PUT" "$OrdenesUrl/mesas/cantidad" @{ cantidad = 0 } $tc $null).Status -eq 403)
+  Check "cajero: resumen de ventas -> 403" ((Invoke-Api "GET" "$FacturacionUrl/reportes/resumen" $null $tc $null).Status -eq 403)
+  Check "cajero: ver el tablero de mesas -> 200" ((Invoke-Api "GET" "$OrdenesUrl/mesas" $null $tc $null).Status -eq 200)
+  $oc = Nueva-Orden $tc $pid_ 1
+  Check "cajero: tomar un pedido -> 201" ($oc.Status -eq 201) ("estado " + $oc.Status + " " + $oc.Text)
+  if ($oc.Status -eq 201) { $null = Cambiar-Estado $tc ([int64]$oc.Data.orden_id) "CANCELADA" }
+}
+
+# Reglas de "a si mismo": se prueban con un ADMIN de prueba (no con tu usuario real)
+$correoAd = "admin.prueba.panel@perrones.local"
+$passAd = "Admin123!"
+$adId = 0
+$ua = Invoke-Api "POST" "$UsuariosUrl/usuarios" @{ nombre = "PruebaAdmin"; apellido = "Panel"; correo = $correoAd; telefono = "3000000002"; password = $passAd; rol = "ADMIN" } $token $null
+if ($ua.Status -eq 201) {
+  $adId = [int]$ua.Data.insertId
+} else {
+  $previoAd = @((Invoke-Api "GET" "$UsuariosUrl/usuarios" $null $token $null).Data) | Where-Object { $_.correo -eq $correoAd } | Select-Object -First 1
+  if ($previoAd) { $adId = [int]$previoAd.id }
+}
+Check "crear un segundo ADMIN de prueba -> 201" ($ua.Status -eq 201) ("estado " + $ua.Status + " " + $ua.Text)
+$la = Invoke-Api "POST" "$UsuariosUrl/usuarios/login" @{ correo = $correoAd; password = $passAd } $null $null
+if (($la.Status -eq 200) -and $la.Data.token) {
+  $ta = $la.Data.token
+  Check "un ADMIN no puede eliminarse a si mismo -> 400" ((Invoke-Api "DELETE" "$UsuariosUrl/usuarios/$adId" $null $ta $null).Status -eq 400)
+  Check "un ADMIN no puede quitarse el rol -> 400" ((Invoke-Api "PATCH" "$UsuariosUrl/usuarios/$adId" @{ rol = "CAJERO" } $ta $null).Status -eq 400)
+  Check "un ADMIN si puede ver el resumen de ventas -> 200" ((Invoke-Api "GET" "$FacturacionUrl/reportes/resumen" $null $ta $null).Status -eq 200)
+} else {
+  Check "el ADMIN de prueba inicia sesion" $false ("estado " + $la.Status + " " + $la.Text)
+}
+if ($adId -gt 0) {
+  Check "eliminar el ADMIN de prueba -> 200" ((Invoke-Api "DELETE" "$UsuariosUrl/usuarios/$adId" $null $token $null).Status -eq 200)
+}
+if ($cjId -gt 0) {
+  Check "eliminar el usuario de prueba -> 200" ((Invoke-Api "DELETE" "$UsuariosUrl/usuarios/$cjId" $null $token $null).Status -eq 200)
+  Check "eliminarlo otra vez -> 404" ((Invoke-Api "DELETE" "$UsuariosUrl/usuarios/$cjId" $null $token $null).Status -eq 404)
+}
+
+# --- cantidad de mesas ---
+$tm = Invoke-Api "GET" "$OrdenesUrl/mesas?todas=1" $null $token $null
+Check "GET /mesas?todas=1 -> 200" ($tm.Status -eq 200) ("estado " + $tm.Status)
+$activas = @($tm.Data | Where-Object { $_.activa }).Count
+Check "cantidad 0 -> 400" ((Invoke-Api "PUT" "$OrdenesUrl/mesas/cantidad" @{ cantidad = 0 } $token $null).Status -eq 400)
+Check "cantidad 100 -> 400" ((Invoke-Api "PUT" "$OrdenesUrl/mesas/cantidad" @{ cantidad = 100 } $token $null).Status -eq 400)
+Check "cantidad con texto -> 400" ((Invoke-Api "PUT" "$OrdenesUrl/mesas/cantidad" @{ cantidad = "abc" } $token $null).Status -eq 400)
+if (($activas -ge 1) -and ($activas -lt 99)) {
+  $mas = $activas + 1
+  $r1 = Invoke-Api "PUT" "$OrdenesUrl/mesas/cantidad" @{ cantidad = $mas } $token $null
+  Check "subir a $mas mesas -> 200 y la nueva queda activa" (($r1.Status -eq 200) -and (@($r1.Data | Where-Object { $_.activa }).Count -eq $mas)) ("estado " + $r1.Status + " " + $r1.Text)
+  $r2 = Invoke-Api "PUT" "$OrdenesUrl/mesas/cantidad" @{ cantidad = $activas } $token $null
+  Check "volver a $activas mesas -> 200" (($r2.Status -eq 200) -and (@($r2.Data | Where-Object { $_.activa }).Count -eq $activas)) ("estado " + $r2.Status + " " + $r2.Text)
+  Check "el tablero vuelve a mostrar $activas mesas" (@((Invoke-Api "GET" "$OrdenesUrl/mesas" $null $token $null).Data).Count -eq $activas)
+}
+if ($activas -ge 2) {
+  $ultima = Obtener-Mesa $token $activas
+  if (-not $ultima.Data.ocupada) {
+    $oo = Nueva-OrdenMesa $token $pid_ 1 $activas $true
+    Check "cuenta abierta en la ultima mesa -> 201" ($oo.Status -eq 201) ("estado " + $oo.Status + " " + $oo.Text)
+    $r3 = Invoke-Api "PUT" "$OrdenesUrl/mesas/cantidad" @{ cantidad = ($activas - 1) } $token $null
+    Check "quitar una mesa con pedido abierto -> 409" ($r3.Status -eq 409) ("estado " + $r3.Status + " " + $r3.Text)
+    Check "y la cantidad de mesas no cambio" (@((Invoke-Api "GET" "$OrdenesUrl/mesas" $null $token $null).Data).Count -eq $activas)
+    if ($oo.Status -eq 201) { $null = Cambiar-Estado $token ([int64]$oo.Data.orden_id) "CANCELADA" }
+  } else {
+    Write-Host "  La ultima mesa esta ocupada: se omite la prueba de quitar una mesa ocupada." -ForegroundColor Yellow
+  }
+}
+
+# --- resumen de ventas ---
+$rv = Invoke-Api "GET" "$FacturacionUrl/reportes/resumen" $null $token $null
+Check "resumen de ventas de hoy -> 200" ($rv.Status -eq 200) ("estado " + $rv.Status + " " + $rv.Text)
+if ($rv.Status -eq 200) {
+  $creadasHoy = @($script:facturasCreadas | Sort-Object -Unique).Count
+  Check "las facturas de esta prueba aparecen en el resumen" ([int]$rv.Data.facturas -ge $creadasHoy) ("resumen: " + $rv.Data.facturas + ", creadas: " + $creadasHoy)
+  $sumaMetodos = [decimal]$rv.Data.por_metodo.EFECTIVO.total + [decimal]$rv.Data.por_metodo.TARJETA.total + [decimal]$rv.Data.por_metodo.TRANSFERENCIA.total
+  Check "los metodos de pago suman el total cobrado" ($sumaMetodos -eq [decimal]$rv.Data.total) ("metodos: $sumaMetodos, total: " + $rv.Data.total)
+  Check "subtotal + propinas = total" (([decimal]$rv.Data.subtotal + [decimal]$rv.Data.propinas) -eq [decimal]$rv.Data.total)
+  Check "la lista trae facturas" (@($rv.Data.lista).Count -ge 1)
+}
+Check "rango invertido -> 400" ((Invoke-Api "GET" "$FacturacionUrl/reportes/resumen?desde=2026-12-05&hasta=2026-12-01" $null $token $null).Status -eq 400)
+Check "fecha invalida -> 400" ((Invoke-Api "GET" "$FacturacionUrl/reportes/resumen?desde=ayer" $null $token $null).Status -eq 400)
+
+Titulo "12. Coherencia de TODOS los datos (ordenes vs facturas)"
 $ordenes = @((Invoke-Api "GET" "$OrdenesUrl/ordenes" $null $token $null).Data)
 $facturas = @((Invoke-Api "GET" "$FacturacionUrl/facturas" $null $token $null).Data)
 Write-Host "  Resumen de ordenes por estado:"

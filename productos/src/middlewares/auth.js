@@ -33,4 +33,18 @@ function requireAuth({ publicas = [] } = {}) {
   };
 }
 
-module.exports = { requireAuth };
+// Deja pasar solo a usuarios con alguno de los roles indicados.
+// Va DESPUES de requireAuth (que es quien lee el token y llena req.usuario).
+// Ejemplo: router.delete("/productos/:id", requireRol("ADMIN"), handler)
+function requireRol(...roles) {
+  return (req, res, next) => {
+    if (!req.usuario || !roles.includes(req.usuario.rol)) {
+      return res
+        .status(403)
+        .json({ error: "No tienes permiso para realizar esta acción" });
+    }
+    return next();
+  };
+}
+
+module.exports = { requireAuth, requireRol };

@@ -29,48 +29,41 @@ async function getProductosByCategoria(categoria) {
   return result[0];
 }
 
-async function createProducto(nombre, descripcion, precio, imagen, categoria) {
+// datos: { nombre, precio, categoria, descripcion?, imagen?, disponible? } ya validados
+async function createProducto(datos) {
   const result = await conection.query(
-    "INSERT INTO productos (nombre, descripcion, precio, imagen, categoria) VALUES (?, ?, ?, ?, ?)",
-    [nombre, descripcion, precio, imagen, categoria],
+    `INSERT INTO productos (nombre, descripcion, precio, imagen, categoria, disponible)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    [
+      datos.nombre,
+      datos.descripcion ?? null,
+      datos.precio,
+      datos.imagen ?? null,
+      datos.categoria,
+      datos.disponible ?? 1,
+    ],
   );
   return result[0];
 }
 
-async function updateProducto(
-  id,
-  nombre,
-  descripcion,
-  precio,
-  imagen,
-  categoria,
-) {
-  let campos = [];
-  let valores = [];
+// datos: solo los campos que se quieren cambiar, ya validados
+async function updateProducto(id, datos) {
+  const columnas = [
+    "nombre",
+    "descripcion",
+    "precio",
+    "imagen",
+    "categoria",
+    "disponible",
+  ];
+  const campos = [];
+  const valores = [];
 
-  if (nombre !== undefined) {
-    campos.push("nombre = ?");
-    valores.push(nombre);
-  }
-
-  if (descripcion !== undefined) {
-    campos.push("descripcion = ?");
-    valores.push(descripcion);
-  }
-
-  if (precio !== undefined) {
-    campos.push("precio = ?");
-    valores.push(precio);
-  }
-
-  if (imagen !== undefined) {
-    campos.push("imagen = ?");
-    valores.push(imagen);
-  }
-
-  if (categoria !== undefined) {
-    campos.push("categoria = ?");
-    valores.push(categoria);
+  for (const columna of columnas) {
+    if (datos[columna] !== undefined) {
+      campos.push(`${columna} = ?`);
+      valores.push(datos[columna]);
+    }
   }
 
   if (campos.length === 0) {
@@ -79,13 +72,10 @@ async function updateProducto(
 
   valores.push(id);
 
-  const query = `
-        UPDATE productos
-        SET ${campos.join(", ")}
-        WHERE id = ?
-    `;
-
-  const result = await conection.query(query, valores);
+  const result = await conection.query(
+    `UPDATE productos SET ${campos.join(", ")} WHERE id = ?`,
+    valores,
+  );
 
   return result[0];
 }

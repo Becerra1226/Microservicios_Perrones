@@ -1,134 +1,126 @@
-const {Router} = require('express');
+const { Router } = require("express");
 const router = Router();
-const productosModel = require('../models/productosModel');
+const productosModel = require("../models/productosModel");
+const { requireRol } = require("../middlewares/auth");
+const { validarProducto } = require("../utils/validacion");
 
-router.get('/productos', async (req, res) => {
-    var result;
+// Ver el catálogo lo puede hacer cualquier usuario con sesión (el cajero lo necesita
+// para tomar pedidos). Crear, editar y borrar productos es solo de ADMIN.
+const soloAdmin = requireRol("ADMIN");
 
-    result = await productosModel.getProductos();
-    res.json(result);
+function idValido(valor) {
+  return /^\d+$/.test(String(valor)) && Number(valor) > 0 ? Number(valor) : null;
+}
+
+// Incluye los agotados (disponible = 0): quien toma pedidos los oculta, y el
+// panel de administración los muestra para poder reactivarlos.
+router.get("/productos", async (req, res) => {
+  try {
+    res.json(await productosModel.getProductos());
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: "Error al obtener los productos" });
+  }
 });
 
-router.get('/productos/:id', async (req, res) => {
-    const id = req.params.id;
-    var result;
-    result = await productosModel.getProductoById(id);
-    res.json(result[0]); // Devuelve el primer producto encontrado con el ID especificado
+router.get("/productos/categoria/:categoria", async (req, res) => {
+  try {
+    res.json(await productosModel.getProductosByCategoria(req.params.categoria));
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: "Error al obtener los productos" });
+  }
 });
 
-router.get('/productos/categoria/:categoria', async (req, res) => {
-    const categoria = req.params.categoria;
-    var result;
-    result = await productosModel.getProductosByCategoria(categoria);
-    res.json(result);
-});
+router.get("/productos/:id", async (req, res) => {
+  try {
+    const id = idValido(req.params.id);
 
-router.patch('/productos/:id', async (req, res) => {
-
-    try {
-
-        const id = req.params.id;
-
-        const {
-            nombre,
-            descripcion,
-            precio,
-            imagen,
-            categoria
-        } = req.body;
-
-        const result = await productosModel.updateProducto(
-            id,
-            nombre,
-            descripcion,
-            precio,
-            imagen,
-            categoria
-        );
-
-        res.json({
-            mensaje: 'Producto actualizado',
-            result
-        });
-
-    } catch (error) {
-
-        console.error(error);
-
-        res.status(500).json({
-            error: 'Error al actualizar producto'
-        });
-
+    if (!id) {
+      return res.status(400).json({ error: "Id de producto inválido" });
     }
 
-});
-router.post('/productos', async (req, res) => {
+    const result = await productosModel.getProductoById(id);
 
-    try {
-
-        const { 
-            nombre,
-            descripcion,
-            precio,
-            imagen,
-            categoria
-        } = req.body;
-
-        // Validar campos obligatorios
-        if (!nombre || !precio || !categoria) {
-            return res.status(400).json({
-                error: 'Nombre, precio y categoría son obligatorios'
-            });
-        }
-
-        // Categorías permitidas
-        const categoriasValidas = [
-            'Perros',
-            'Perras',
-            'Desgranados/Salchipapa',
-            'Bebidas',
-            'Entradas',
-            'Postres',
-            'Domicilios',
-            'Extras'
-        ];
-
-        // Validar categoría
-        if (!categoriasValidas.includes(categoria)) {
-            return res.status(400).json({
-                error: 'Categoría inválida'
-            });
-        }
-
-        // Crear producto
-        const result = await productosModel.createProducto(
-            nombre,
-            descripcion,
-            precio,
-            imagen,
-            categoria
-        );
-
-        res.status(201).json({
-            mensaje: 'Producto creado correctamente',
-            producto: result
-        });
-
-    } catch (error) {
-
-        console.error(error);
-
-        res.status(500).json({
-            error: 'Error al crear producto'
-        });
-
+    if (result.length === 0) {
+      return res.status(404).json({ error: "Producto no encontrado" });
     }
+
+    res.json(result[0]);
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: "Error al obtener el producto" });
+  }
 });
 
-router.delete('/productos/:id', async (req, res) => {
-    const id = req.params.id;
-    var result = await productosModel.deleteProducto(id);
-    res.json(result);
+router.post("/productos", soloAdmin, async (req, res) => {
+  try {
+    const { error, datos } = validarProducto(req.body, { completo: true });
+
+    if (error) {
+      return res.status(400).json({ error });
+    }
+
+    const result = await productosModel.createProducto(datos);
+
+    res.status(201).json({
+      mensaje: "Producto creado correctamente",
+      producto: { id: result.insertId, ...datos, disponible: datos.disponible ?? 1 },
+    });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: "Error al crear producto" });
+  }
+});
+
+router.patch("/productos/:id", soloAdmin, async (req, res) => {
+  try {
+    const id = idValido(req.params.id);
+
+    if (!id) {
+      return res.status(400).json({ error: "Id de producto inválido" });
+    }
+
+    const { error, datos } = validarProducto(req.body, { completo: false });
+
+    if (error) {
+      return res.status(400).json({ error });
+    }
+
+    const result = await productosModel.updateProducto(id, datos);
+
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ error: "Producto no encontrado" });
+    }
+
+    res.json({ mensaje: "Producto actualizado" });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: "Error al actualizar producto" });
+  }
+});
+
+// Borrar no daña las órdenes ni las facturas viejas: guardan su propia copia del
+// nombre y el precio. Para solo dejar de venderlo, marcarlo como agotado (disponible = 0).
+router.delete("/productos/:id", soloAdmin, async (req, res) => {
+  try {
+    const id = idValido(req.params.id);
+
+    if (!id) {
+      return res.status(400).json({ error: "Id de producto inválido" });
+    }
+
+    const result = await productosModel.deleteProducto(id);
+
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ error: "Producto no encontrado" });
+    }
+
+    res.json({ mensaje: "Producto eliminado correctamente" });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: "Error al eliminar producto" });
+  }
 });
 
 module.exports = router;

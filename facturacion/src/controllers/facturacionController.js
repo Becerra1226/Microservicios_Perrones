@@ -85,6 +85,41 @@ router.get("/facturas", async (req, res) => {
 });
 
 // =====================================
+// La factura de una orden (para pedir una devolución desde la pantalla de pedidos)
+// El ADMIN ve cualquiera; un cajero, solo la que cobró él.
+// =====================================
+router.get("/facturas/orden/:orden_id", async (req, res) => {
+  try {
+    const ordenId = aPesos(req.params.orden_id);
+    if (!(ordenId > 0)) {
+      return res.status(400).json({ error: "orden_id inválido" });
+    }
+
+    const filas = await facturacionModel.getFacturaByOrdenId(ordenId);
+    const factura = filas[0];
+    if (!factura) {
+      return res.status(404).json({ error: "Esta orden todavía no tiene factura" });
+    }
+
+    const esAdmin = req.usuario.rol === "ADMIN";
+    if (!esAdmin && String(factura.usuario_id) !== String(req.usuario.sub)) {
+      return res.status(403).json({ error: "Solo puedes pedir cambios sobre las ventas que cobraste tú" });
+    }
+
+    res.json({
+      id: Number(factura.id),
+      codigo: factura.codigo,
+      orden_id: Number(factura.orden_id),
+      total: Number(factura.total),
+      estado: factura.estado || "EMITIDA",
+    });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: "Error al consultar la factura de la orden" });
+  }
+});
+
+// =====================================
 // Obtener una factura por ID
 // =====================================
 router.get("/facturas/:id", async (req, res) => {

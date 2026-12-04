@@ -747,8 +747,8 @@ if (($la.Status -eq 200) -and $la.Data.token) {
         Check "el cajero NO puede aprobar -> 403" ((Invoke-Api "POST" "$url/$idSA/aprobar" @{} $ta2 $null).Status -eq 403)
         Check "el cajero NO puede rechazar -> 403" ((Invoke-Api "POST" "$url/$idSA/rechazar" @{ nota = "no me gusta" } $ta2 $null).Status -eq 403)
         Check "no se confirma una devolucion que no esta aprobada -> 409" ((Invoke-Api "POST" "$url/$idSA/devolver" @{} $ta2 $null).Status -eq 409)
-        Check "el cajero ve su solicitud en su lista" (@((Invoke-Api "GET" "$url?estado=PENDIENTE" $null $ta2 $null).Data | Where-Object { [int64]$_.id -eq $idSA }).Count -eq 1)
-        Check "el ADMIN la ve en la lista" (@((Invoke-Api "GET" "$url?estado=PENDIENTE" $null $token $null).Data | Where-Object { [int64]$_.id -eq $idSA }).Count -eq 1)
+        Check "el cajero ve su solicitud en su lista" (@((Invoke-Api "GET" "${url}?estado=PENDIENTE" $null $ta2 $null).Data | Where-Object { [int64]$_.id -eq $idSA }).Count -eq 1)
+        Check "el ADMIN la ve en la lista" (@((Invoke-Api "GET" "${url}?estado=PENDIENTE" $null $token $null).Data | Where-Object { [int64]$_.id -eq $idSA }).Count -eq 1)
         Check "la venta aun cuenta mientras esta pendiente (factura EMITIDA)" ((Invoke-Api "GET" "$FacturacionUrl/facturas/$facA" $null $token $null).Data.estado -eq "EMITIDA")
         Check "valor a devolver mayor al cobrado -> 400" ((Invoke-Api "POST" "$url/$idSA/aprobar" @{ valor_devolver = ($precio + 1) } $token $null).Status -eq 400)
         $apA = Invoke-Api "POST" "$url/$idSA/aprobar" @{ nota = "aprobada por la prueba" } $token $null
@@ -760,7 +760,7 @@ if (($la.Status -eq 200) -and $la.Data.token) {
         Check "pedir otra solicitud sobre una factura anulada -> 409" ((Invoke-Api "POST" $url @{ factura_id = $facA; tipo = "ANULACION"; motivo = "ya estaba anulada" } $ta2 $null).Status -eq 409)
         Check "la orden anulada no se puede volver a pagar -> 409" ((Facturar $ta2 $ordA @(@{ metodo_pago = "EFECTIVO"; valor = $precio }) 0 $null).Status -eq 409)
         Check "al anular, el efectivo esperado aun NO baja (falta confirmar la devolucion)" ([int64](Invoke-Api "GET" "$TurnosUrl/turnos/actual/cuadre" $null $ta2 $null).Data.esperado_con_base -eq ($base + 3 * $precio))
-        Check "el cajero ve la devolucion por hacer" (@((Invoke-Api "GET" "$url?por_devolver=1" $null $ta2 $null).Data | Where-Object { [int64]$_.id -eq $idSA }).Count -eq 1)
+        Check "el cajero ve la devolucion por hacer" (@((Invoke-Api "GET" "${url}?por_devolver=1" $null $ta2 $null).Data | Where-Object { [int64]$_.id -eq $idSA }).Count -eq 1)
         Check "metodo de devolucion inventado -> 400" ((Invoke-Api "POST" "$url/$idSA/devolver" @{ metodo_devolucion = "CHEQUE" } $ta2 $null).Status -eq 400)
         $dvA = Invoke-Api "POST" "$url/$idSA/devolver" @{ metodo_devolucion = "EFECTIVO" } $ta2 $null
         Check "el cajero confirma que ya devolvio el dinero -> 200" (($dvA.Status -eq 200) -and $dvA.Data.solicitud.devuelto -and ([int64]$dvA.Data.solicitud.devuelto_turno_id -eq $turnoAn)) ("estado " + $dvA.Status + " " + $dvA.Text)
@@ -820,7 +820,7 @@ if (($la.Status -eq 200) -and $la.Data.token) {
       Check "tras un rechazo se puede pedir otra cosa sobre la venta -> 201" ($sd2.Status -eq 201) ("estado " + $sd2.Status + " " + $sd2.Text)
 
       # --- permisos entre cajeros ---
-      Check "el ADMIN ve todas las solicitudes de la prueba" (@((Invoke-Api "GET" "$url?turno_id=$turnoAn" $null $token $null).Data).Count -eq 4)
+      Check "el ADMIN ve todas las solicitudes de la prueba" (@((Invoke-Api "GET" "${url}?turno_id=$turnoAn" $null $token $null).Data).Count -eq 5)
       $cT = Invoke-Api "GET" "$FacturacionUrl/reportes/turno/$turnoAn" $null $ta2 $null
       Check "el resumen del turno cuenta 1 solicitud pendiente" ([int64]$cT.Data.solicitudes_pendientes -eq 1) ("pendientes " + $cT.Data.solicitudes_pendientes)
 
@@ -904,7 +904,7 @@ $idsT = ($script:turnosCreados | Sort-Object -Unique) -join ","
 $sql = @()
 $sql += "SET NAMES utf8mb4;"
 if ($idsF) { $sql += "DELETE FROM facturacion.solicitudes WHERE factura_id IN ($idsF);" }
-if ($idsO) { $sql += "DELETE s FROM facturacion.solicitudes s JOIN facturacion.facturas f ON f.id = s.factura_id WHERE f.orden_id IN ($idsO);" }
+if ($idsO) { $sql += "DELETE FROM facturacion.solicitudes WHERE factura_id IN (SELECT id FROM facturacion.facturas WHERE orden_id IN ($idsO));" }
 if ($idsF) { $sql += "DELETE FROM facturacion.pagos WHERE factura_id IN ($idsF);" }
 if ($idsF) { $sql += "DELETE FROM facturacion.facturas WHERE id IN ($idsF);" }
 if ($idsO) { $sql += "DELETE FROM facturacion.facturas WHERE orden_id IN ($idsO);" }

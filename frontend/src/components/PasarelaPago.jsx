@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { crearOrden, cancelarOrden, obtenerOrden } from "../API/ordenesApi";
 import { crearFactura } from "../API/facturacionApi"; // NUEVA IMPORTACIÓN
+import { obtenerTurnoActual } from "../API/turnosApi";
 import {
   prepararVenta,
   borrarIntento,
@@ -52,6 +53,41 @@ function Aviso({ exito, titulo, onCerrar, children }) {
           {exito ? "Aceptar" : "Entendido"}
         </button>
       </div>
+    </div>
+  );
+}
+
+// Franja de aviso cuando no hay turno abierto: sin turno el cobro no se puede completar
+function AvisoSinTurno() {
+  const navigate = useNavigate();
+  const [sinTurno, setSinTurno] = useState(false);
+
+  useEffect(() => {
+    let activo = true;
+    const consulta = setTimeout(() => {
+      obtenerTurnoActual()
+        .then((turno) => activo && setSinTurno(!turno))
+        .catch(() => {});
+    }, 0);
+    return () => {
+      activo = false;
+      clearTimeout(consulta);
+    };
+  }, []);
+
+  if (!sinTurno) return null;
+
+  return (
+    <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-amber-200 bg-amber-50 px-6 py-3 text-sm text-amber-800">
+      <span>
+        <span className="font-bold">No tienes un turno abierto.</span> Ábrelo para poder cobrar.
+      </span>
+      <button
+        onClick={() => navigate("/turno")}
+        className="cursor-pointer rounded-lg bg-amber-600 px-4 py-1.5 font-bold text-white hover:bg-amber-700"
+      >
+        Abrir turno
+      </button>
     </div>
   );
 }
@@ -324,6 +360,14 @@ function PasarelaPagoVista({
     setConfirmando(true);
 
     try {
+      // Sin turno abierto no se cobra. Se revisa ANTES de crear la orden para no
+      // dejar pedidos sueltos si el cobro no va a poder completarse.
+      if (!(await obtenerTurnoActual())) {
+        throw new Error(
+          "No tienes un turno abierto. Abre tu turno (botón «Turno» de arriba) para poder cobrar",
+        );
+      }
+
       let ordenId;
       let idempotencyKey;
 
@@ -463,6 +507,7 @@ function PasarelaPagoVista({
 
   return (
     <div className="h-full max-h-[calc(100vh-4rem)] bg-slate-50 flex flex-col animate-in fade-in duration-300 overflow-hidden relative">
+      <AvisoSinTurno />
       {resultado?.tipo === "error" && (
         <Aviso
           exito={false}

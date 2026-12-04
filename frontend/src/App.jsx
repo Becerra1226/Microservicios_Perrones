@@ -11,6 +11,8 @@ import Mesas from "./components/Mesas";
 import Ordenes from "./components/Ordenes";
 import PasarelaPago from "./components/PasarelaPago";
 import Entregas from "./components/Entregas";
+import Turno from "./components/Turno";
+import EnlaceTurno from "./components/EnlaceTurno";
 import Admin from "./components/admin/Admin";
 import MenuAdmin from "./components/admin/MenuAdmin";
 import { ShieldCheck, LogOut } from "lucide-react";
@@ -99,6 +101,7 @@ function App() {
             <NavLink to="/entregas" className={claseEnlace}>
               Entregas
             </NavLink>
+            <EnlaceTurno claseEnlace={claseEnlace} />
           </nav>
           <div className="flex items-center gap-6 text-sm text-slate-500">
             <span className="font-medium text-slate-900">
@@ -121,6 +124,7 @@ function App() {
             {/* NUEVA RUTA: Agregamos la ruta para que React Router sepa dónde ir */}
             <Route path="/pago" element={<PasarelaPago />} />
             <Route path="/entregas" element={<Entregas />} />
+            <Route path="/turno" element={<Turno />} />
             {esAdmin && <Route path="/admin/*" element={<Admin />} />}
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>

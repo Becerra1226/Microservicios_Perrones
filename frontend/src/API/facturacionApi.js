@@ -34,3 +34,23 @@ export const obtenerResumenVentas = async (desde, hasta) => {
     throw errorDeApi(error, "Error al obtener el resumen de ventas");
   }
 };
+
+// Ventas de un turno (el ADMIN ve cualquiera; un cajero, lo que cobró él)
+export const obtenerVentasDelTurno = async (turnoId) => {
+  try {
+    const response = await apiFacturacion.get(`/reportes/turno/${turnoId}`);
+    return response.data;
+  } catch (error) {
+    throw errorDeApi(error, "Error al obtener las ventas del turno");
+  }
+};
+
+// Lo que cobró hoy quien tiene la sesión abierta
+export const obtenerMisVentas = async () => {
+  try {
+    const response = await apiFacturacion.get("/reportes/mis-ventas");
+    return response.data;
+  } catch (error) {
+    throw errorDeApi(error, "Error al obtener tus ventas del día");
+  }
+};

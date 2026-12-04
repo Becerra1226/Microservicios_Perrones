@@ -24,6 +24,27 @@ const TRANSICIONES = {
 // Las cuentas abiertas (paga_al_final) se sirven primero y se pagan al final.
 const REQUIERE_PAGO_PARA_ENTREGAR = true;
 
+const MIN_MOTIVO = 5;
+const MAX_MOTIVO = 255;
+
+// Todo lo que se cancela necesita un motivo escrito: el administrador lo revisa después.
+// Devuelve el texto limpio o null si falta o no tiene el largo permitido.
+function motivoValido(valor) {
+  const texto = typeof valor === "string" ? valor.trim() : "";
+  return texto.length >= MIN_MOTIVO && texto.length <= MAX_MOTIVO ? texto : null;
+}
+
+const MENSAJE_MOTIVO = `Escribe el motivo de la cancelación (entre ${MIN_MOTIVO} y ${MAX_MOTIVO} caracteres)`;
+
+const nombreDe = (usuario) => usuario.nombre || usuario.correo || "Usuario";
+
+// YYYY-MM-DD y que sea una fecha real (no 2026-02-31)
+function fechaValida(texto) {
+  if (typeof texto !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(texto)) return false;
+  const fecha = new Date(`${texto}T00:00:00Z`);
+  return !Number.isNaN(fecha.getTime()) && fecha.toISOString().slice(0, 10) === texto;
+}
+
 const MAX_CANTIDAD = 100;
 const MAX_LINEAS = 100;
 const MAX_MESA = 255;
@@ -355,6 +376,80 @@ router.get("/ordenes", async (req, res) => {
   }
 });
 
+// Pedidos abiertos (por preparar, entregar o cobrar): con ellos no se puede cerrar un turno
+router.get("/ordenes/abiertas", async (req, res) => {
+  try {
+    res.json(await ordenesModel.getAbiertas());
+  } catch (error) {
+    console.error(error);
+
+    res.status(500).json({
+      error: "Error al obtener los pedidos abiertos",
+    });
+  }
+});
+
+// Cancelaciones con su motivo (solo ADMIN). Sin fechas: los últimos 30 días.
+// GET /cancelaciones?desde=YYYY-MM-DD&hasta=YYYY-MM-DD&tipo=ORDEN|PRODUCTO&orden_id=
+router.get("/cancelaciones", requireRol("ADMIN"), async (req, res) => {
+  try {
+    const hasta =
+      req.query.hasta !== undefined ? req.query.hasta : await ordenesModel.getFechaHoy();
+    const desde =
+      req.query.desde !== undefined ? req.query.desde : await ordenesModel.getFechaHoy(30);
+    const { tipo, orden_id } = req.query;
+
+    if (!fechaValida(desde) || !fechaValida(hasta)) {
+      return res.status(400).json({ error: "Las fechas deben tener el formato AAAA-MM-DD" });
+    }
+    if (desde > hasta) {
+      return res.status(400).json({
+        error: "La fecha inicial no puede ser posterior a la final",
+      });
+    }
+    if (tipo !== undefined && !["ORDEN", "PRODUCTO"].includes(tipo)) {
+      return res.status(400).json({ error: "El tipo debe ser ORDEN o PRODUCTO" });
+    }
+
+    let ordenId;
+    if (orden_id !== undefined) {
+      ordenId = idValido(orden_id);
+      if (!ordenId) return res.status(400).json({ error: "Id de orden inválido" });
+    }
+
+    const filas = await ordenesModel.getCancelaciones({
+      desde,
+      hasta,
+      tipo,
+      orden_id: ordenId,
+    });
+
+    res.json(
+      filas.map((c) => ({
+        id: Number(c.id),
+        orden_id: Number(c.orden_id),
+        codigo: c.codigo,
+        mesa: c.mesa === null ? null : Number(c.mesa),
+        estado_pago: c.estado_pago,
+        tipo: c.tipo,
+        nombre_producto: c.nombre_producto,
+        cantidad: Number(c.cantidad),
+        valor: Number(c.valor),
+        motivo: c.motivo,
+        estado_orden: c.estado_orden,
+        usuario_nombre: c.usuario_nombre,
+        creada_en: c.creada_en,
+      })),
+    );
+  } catch (error) {
+    console.error(error);
+
+    res.status(500).json({
+      error: "Error al obtener las cancelaciones",
+    });
+  }
+});
+
 router.get("/ordenes/:id", async (req, res) => {
   try {
     const id = req.params.id;
@@ -373,6 +468,7 @@ router.get("/ordenes/:id", async (req, res) => {
 
     // Agregar el detalle al objeto de la orden
     orden[0].detalle = detalle;
+    orden[0].cancelaciones = await ordenesModel.getCancelacionesDeOrden(id);
 
     res.json(orden[0]);
   } catch (error) {
@@ -562,6 +658,15 @@ router.patch("/ordenes/:id/estado", async (req, res) => {
       });
     }
 
+    // Cancelar siempre lleva un motivo (el administrador lo revisa después)
+    let textoMotivo;
+    if (estado === "CANCELADA") {
+      textoMotivo = motivoValido(req.body.motivo);
+      if (!textoMotivo) {
+        return res.status(400).json({ error: MENSAJE_MOTIVO });
+      }
+    }
+
     const ordenes = await ordenesModel.getOrdenById(id);
 
     if (!ordenes || ordenes.length === 0) {
@@ -620,12 +725,15 @@ router.patch("/ordenes/:id/estado", async (req, res) => {
       pagoExigido = "PENDIENTE";
     }
 
-    const filas = await ordenesModel.cambiarEstado(
-      id,
-      orden.estado,
-      estado,
-      pagoExigido,
-    );
+    const filas =
+      estado === "CANCELADA"
+        ? await ordenesModel.cancelarOrden(id, {
+            desde: orden.estado,
+            motivo: textoMotivo,
+            usuario_id: req.usuario.sub,
+            usuario_nombre: nombreDe(req.usuario),
+          })
+        : await ordenesModel.cambiarEstado(id, orden.estado, estado, pagoExigido);
 
     if (filas === 0) {
       return res.status(409).json({
@@ -641,6 +749,65 @@ router.patch("/ordenes/:id/estado", async (req, res) => {
 
     res.status(500).json({
       error: "Error al actualizar el estado de la orden",
+    });
+  }
+});
+
+// Cancela unidades de un producto de una orden SIN PAGAR (aunque ya se haya entregado) con su motivo.
+// Si la orden ya está pagada se pide la devolución al MS Facturación (el admin la aprueba).
+// Si no queda ningún producto, la orden queda cancelada.
+router.post("/ordenes/:id/cancelar-producto", async (req, res) => {
+  try {
+    const id = idValido(req.params.id);
+    const { detalle_id, cantidad, motivo } = req.body || {};
+
+    if (!id) {
+      return res.status(400).json({ error: "Id de orden inválido" });
+    }
+
+    const detalleId = idValido(detalle_id);
+    if (!detalleId) {
+      return res.status(400).json({ error: "Indica qué producto se cancela (detalle_id)" });
+    }
+
+    let unidades;
+    if (cantidad !== undefined && cantidad !== null && cantidad !== "") {
+      unidades = aEntero(cantidad);
+      if (!(unidades >= 1 && unidades <= MAX_CANTIDAD)) {
+        return res.status(400).json({
+          error: "La cantidad a cancelar debe ser un número entero mayor que cero",
+        });
+      }
+    }
+
+    const textoMotivo = motivoValido(motivo);
+    if (!textoMotivo) {
+      return res.status(400).json({ error: MENSAJE_MOTIVO });
+    }
+
+    const resultado = await ordenesModel.cancelarProducto(id, {
+      detalle_id: detalleId,
+      cantidad: unidades,
+      motivo: textoMotivo,
+      usuario_id: req.usuario.sub,
+      usuario_nombre: nombreDe(req.usuario),
+    });
+
+    res.json({
+      mensaje: resultado.orden_cancelada
+        ? "Producto cancelado: como no quedaba ninguno, la orden quedó cancelada"
+        : "Producto cancelado",
+      ...resultado,
+    });
+  } catch (error) {
+    if (error instanceof ordenesModel.CancelacionError) {
+      return res.status(error.status).json({ error: error.message });
+    }
+
+    console.error(error);
+
+    res.status(500).json({
+      error: "Error al cancelar el producto",
     });
   }
 });

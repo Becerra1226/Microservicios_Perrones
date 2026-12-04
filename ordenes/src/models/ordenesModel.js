@@ -428,6 +428,254 @@ async function anularPagada(id) {
 }
 
 // =========================================
+// Cancelaciones (siempre con motivo)
+// =========================================
+// Error con un código HTTP asociado, para que el controlador responda claro
+class CancelacionError extends Error {
+  constructor(status, mensaje) {
+    super(mensaje);
+    this.status = status;
+  }
+}
+
+// Pedidos abiertos: los que todavía hay que preparar, entregar o cobrar. Un pedido deja de estar
+// abierto al cancelarse o al quedar ENTREGADO y PAGADO. Con esto se decide si se puede cerrar un turno.
+async function getAbiertas() {
+  const [filas] = await conection.query(
+    `
+        SELECT o.id, o.codigo, o.mesa, m.nombre AS mesa_nombre, o.estado, o.estado_pago,
+               o.paga_al_final, o.subtotal, o.fecha_creacion
+        FROM ordenes o
+        LEFT JOIN mesas m ON m.numero = o.mesa
+        WHERE o.estado <> 'CANCELADA'
+          AND NOT (o.estado = 'ENTREGADA' AND o.estado_pago = 'PAGADA')
+        ORDER BY o.fecha_creacion, o.id
+    `,
+  );
+
+  return filas;
+}
+
+// Cancela un pedido completo que no está pagado y guarda el motivo, todo en una transacción.
+// Devuelve 0 si el pedido cambió mientras tanto (ya no estaba en el estado "desde" o ya se pagó).
+async function cancelarOrden(id, { desde, motivo, usuario_id, usuario_nombre }) {
+  const conexion = await conection.getConnection();
+
+  try {
+    await conexion.beginTransaction();
+
+    const [ordenes] = await conexion.query(
+      "SELECT subtotal FROM ordenes WHERE id = ? FOR UPDATE",
+      [id],
+    );
+    if (ordenes.length === 0) {
+      await conexion.rollback();
+      return 0;
+    }
+
+    const [r] = await conexion.query(
+      `UPDATE ordenes SET estado = 'CANCELADA'
+       WHERE id = ? AND estado = ? AND estado_pago = 'PENDIENTE'`,
+      [id, desde],
+    );
+    if (r.affectedRows !== 1) {
+      await conexion.rollback();
+      return 0;
+    }
+
+    const [unidades] = await conexion.query(
+      "SELECT COALESCE(SUM(cantidad), 0) AS unidades FROM detalle_orden WHERE orden_id = ?",
+      [id],
+    );
+
+    await conexion.query(
+      `INSERT INTO cancelaciones
+         (orden_id, tipo, cantidad, valor, motivo, estado_orden, usuario_id, usuario_nombre)
+       VALUES (?, 'ORDEN', ?, ?, ?, ?, ?, ?)`,
+      [id, Number(unidades[0].unidades), ordenes[0].subtotal, motivo, desde, usuario_id, usuario_nombre],
+    );
+
+    await conexion.commit();
+    return 1;
+  } catch (error) {
+    try {
+      await conexion.rollback();
+    } catch (errorRollback) {
+      console.error("Error al deshacer la transacción", errorRollback);
+    }
+    throw error;
+  } finally {
+    conexion.release();
+  }
+}
+
+// Quita unidades de un producto de un pedido que NO está pagado (aunque ya se haya entregado:
+// por ejemplo, si salió algo mal en el producto). La línea baja de cantidad (o desaparece), el
+// total se recalcula y el motivo queda guardado. Si ya no queda ningún producto, el pedido
+// queda CANCELADO (y libera la mesa). Bloquea la fila del pedido, igual que agregarProductos y
+// el cobro, así que no se cruza con ellos.
+async function cancelarProducto(
+  orden_id,
+  { detalle_id, cantidad, motivo, usuario_id, usuario_nombre },
+) {
+  const conexion = await conection.getConnection();
+
+  try {
+    await conexion.beginTransaction();
+
+    const [ordenes] = await conexion.query(
+      "SELECT id, estado, estado_pago FROM ordenes WHERE id = ? FOR UPDATE",
+      [orden_id],
+    );
+
+    if (ordenes.length === 0) throw new CancelacionError(404, "Orden no encontrada");
+    const orden = ordenes[0];
+
+    if (orden.estado === "CANCELADA") {
+      throw new CancelacionError(409, "La orden ya está cancelada");
+    }
+    if (orden.estado_pago === "PAGADA") {
+      throw new CancelacionError(
+        409,
+        "La orden ya está pagada: pide la devolución del producto (el administrador la aprueba)",
+      );
+    }
+
+    const [lineas] = await conexion.query(
+      "SELECT * FROM detalle_orden WHERE id = ? AND orden_id = ? FOR UPDATE",
+      [detalle_id, orden_id],
+    );
+    if (lineas.length === 0) {
+      throw new CancelacionError(404, "Ese producto no está en la orden");
+    }
+    const linea = lineas[0];
+
+    const cantidadLinea = Number(linea.cantidad);
+    const quitar = cantidad === undefined ? cantidadLinea : cantidad;
+    if (!(quitar >= 1 && quitar <= cantidadLinea)) {
+      throw new CancelacionError(
+        400,
+        `La cantidad a cancelar debe estar entre 1 y ${cantidadLinea}`,
+      );
+    }
+
+    const precio = Number(linea.precio_unitario);
+    const restante = cantidadLinea - quitar;
+
+    if (restante === 0) {
+      await conexion.query("DELETE FROM detalle_orden WHERE id = ?", [linea.id]);
+    } else {
+      await conexion.query(
+        "UPDATE detalle_orden SET cantidad = ?, subtotal = ? WHERE id = ?",
+        [restante, precio * restante, linea.id],
+      );
+    }
+
+    // Los totales se recalculan siempre desde las líneas: nunca se desfasan
+    const [suma] = await conexion.query(
+      "SELECT COALESCE(SUM(subtotal), 0) AS total, COUNT(*) AS lineas FROM detalle_orden WHERE orden_id = ?",
+      [orden_id],
+    );
+    const total = Number(suma[0].total);
+    const sinProductos = Number(suma[0].lineas) === 0;
+
+    await conexion.query(
+      `UPDATE ordenes SET subtotal = ?, total = ?,
+          estado = CASE WHEN ? THEN 'CANCELADA' ELSE estado END
+       WHERE id = ?`,
+      [total, total, sinProductos ? 1 : 0, orden_id],
+    );
+
+    await conexion.query(
+      `INSERT INTO cancelaciones
+         (orden_id, tipo, detalle_id, producto_id, nombre_producto, cantidad, valor, motivo,
+          estado_orden, usuario_id, usuario_nombre)
+       VALUES (?, 'PRODUCTO', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        orden_id,
+        linea.id,
+        linea.producto_id,
+        linea.nombre_producto,
+        quitar,
+        precio * quitar,
+        motivo,
+        orden.estado,
+        usuario_id,
+        usuario_nombre,
+      ],
+    );
+
+    await conexion.commit();
+
+    return {
+      cancelado: precio * quitar,
+      subtotal: total,
+      total,
+      orden_cancelada: sinProductos,
+      estado: sinProductos ? "CANCELADA" : orden.estado,
+    };
+  } catch (error) {
+    try {
+      await conexion.rollback();
+    } catch (errorRollback) {
+      console.error("Error al deshacer la transacción", errorRollback);
+    }
+    throw error;
+  } finally {
+    conexion.release();
+  }
+}
+
+async function getCancelacionesDeOrden(orden_id) {
+  const [filas] = await conection.query(
+    "SELECT * FROM cancelaciones WHERE orden_id = ? ORDER BY id",
+    [orden_id],
+  );
+  return filas;
+}
+
+// Para el administrador: desde / hasta (YYYY-MM-DD, ambas incluidas) y opcionalmente un pedido o un tipo
+async function getCancelaciones({ desde, hasta, orden_id, tipo, limite = 500 }) {
+  const condiciones = [
+    "c.creada_en >= ?",
+    "c.creada_en < DATE_ADD(?, INTERVAL 1 DAY)",
+  ];
+  const valores = [desde, hasta];
+
+  if (orden_id) {
+    condiciones.push("c.orden_id = ?");
+    valores.push(orden_id);
+  }
+  if (tipo) {
+    condiciones.push("c.tipo = ?");
+    valores.push(tipo);
+  }
+
+  const [filas] = await conection.query(
+    `
+        SELECT c.*, o.codigo, o.mesa, o.estado_pago
+        FROM cancelaciones c
+        JOIN ordenes o ON o.id = c.orden_id
+        WHERE ${condiciones.join(" AND ")}
+        ORDER BY c.id DESC
+        LIMIT ?
+    `,
+    [...valores, limite],
+  );
+
+  return filas;
+}
+
+// Fecha de hoy (YYYY-MM-DD) en la zona horaria de la base de datos (Colombia)
+async function getFechaHoy(diasAtras = 0) {
+  const [filas] = await conection.query(
+    "SELECT DATE_FORMAT(DATE_SUB(CURDATE(), INTERVAL ? DAY), '%Y-%m-%d') AS fecha",
+    [diasAtras],
+  );
+  return filas[0].fecha;
+}
+
+// =========================================
 // Eliminar orden
 // =========================================
 async function deleteOrden(id) {
@@ -455,6 +703,13 @@ module.exports = {
   marcarPagada,
   revertirPago,
   anularPagada,
+  getAbiertas,
+  cancelarOrden,
+  cancelarProducto,
+  getCancelacionesDeOrden,
+  getCancelaciones,
+  getFechaHoy,
+  CancelacionError,
   deleteOrden,
   esDuplicado,
   MesaOcupadaError,

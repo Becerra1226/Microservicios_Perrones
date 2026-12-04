@@ -294,7 +294,8 @@ function Mesas() {
             className="fixed inset-0 bg-slate-900/40 z-30"
             onClick={cerrarPanel}
           />
-          <aside className="fixed inset-y-0 right-0 z-40 w-full sm:w-[440px] bg-white shadow-2xl flex flex-col">
+          <div className="fixed inset-0 z-40 flex items-center justify-center p-4 pointer-events-none">
+          <aside className="pointer-events-auto w-full max-w-lg max-h-[90vh] rounded-2xl bg-white shadow-2xl flex flex-col overflow-hidden">
             <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
               <div>
                 <h3 className="text-xl font-bold text-slate-900">
@@ -539,6 +540,7 @@ function Mesas() {
               </div>
             )}
           </aside>
+          </div>
         </>
       )}
     </div>

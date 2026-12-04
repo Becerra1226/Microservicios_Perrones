@@ -45,14 +45,48 @@ export const obtenerOrden = async (id) => {
   }
 };
 
-// Marca una orden pagada como entregada (el backend rechaza con 409 si no se puede)
-export const marcarEntregada = async (id) => {
+// Cambia el estado de una orden. Si el backend la rechaza (por ejemplo 409: otro cajero
+// ya la cambió, falta pagar...) lanza un Error con el mensaje y el código HTTP.
+export const cambiarEstado = async (id, estado) => {
   try {
-    await api.patch(`/ordenes/${id}/estado`, { estado: 'ENTREGADA' });
+    await api.patch(`/ordenes/${id}/estado`, { estado });
   } catch (error) {
     throw Object.assign(
-      new Error(error.response?.data?.error || 'Error al marcar la orden como entregada'),
+      new Error(error.response?.data?.error || 'Error al cambiar el estado de la orden'),
       { status: error.response?.status },
     );
+  }
+};
+
+// Marca una orden como entregada (el backend rechaza con 409 si no se puede)
+export const marcarEntregada = (id) => cambiarEstado(id, 'ENTREGADA');
+
+// El tablero: las mesas activas con la orden abierta de cada una (si tiene)
+export const obtenerMesas = async () => {
+  try {
+    const respuesta = await api.get('/mesas');
+    return respuesta.data;
+  } catch (error) {
+    throw error.response?.data?.error || 'Error al obtener las mesas';
+  }
+};
+
+// Una mesa con su orden abierta y el detalle de la orden (con la tanda de cada línea)
+export const obtenerMesa = async (numero) => {
+  try {
+    const respuesta = await api.get(`/mesas/${numero}`);
+    return respuesta.data;
+  } catch (error) {
+    throw error.response?.data?.error || 'Error al obtener la mesa';
+  }
+};
+
+// Agrega una tanda de productos a una orden abierta (sin pagar ni cancelar)
+export const agregarProductos = async (id, productos) => {
+  try {
+    const respuesta = await api.post(`/ordenes/${id}/productos`, { productos });
+    return respuesta.data;
+  } catch (error) {
+    throw error.response?.data?.error || 'Error al agregar los productos';
   }
 };

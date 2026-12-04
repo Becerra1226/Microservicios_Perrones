@@ -7,6 +7,7 @@ import {
   NavLink,
 } from "react-router-dom";
 import Login from "./components/Login";
+import Mesas from "./components/Mesas";
 import Ordenes from "./components/Ordenes";
 import PasarelaPago from "./components/PasarelaPago";
 import Entregas from "./components/Entregas";
@@ -68,7 +69,7 @@ function App() {
           </h1>
           <nav className="flex items-center gap-1 text-sm font-medium">
             <NavLink to="/" end className={claseEnlace}>
-              Nueva venta
+              Mesas
             </NavLink>
             <NavLink to="/entregas" className={claseEnlace}>
               Entregas
@@ -90,7 +91,8 @@ function App() {
 
         <main className="flex-1 p-8 max-w-7xl w-full mx-auto">
           <Routes>
-            <Route path="/" element={<Ordenes />} />
+            <Route path="/" element={<Mesas />} />
+            <Route path="/pedido" element={<Ordenes />} />
             {/* NUEVA RUTA: Agregamos la ruta para que React Router sepa dónde ir */}
             <Route path="/pago" element={<PasarelaPago />} />
             <Route path="/entregas" element={<Entregas />} />

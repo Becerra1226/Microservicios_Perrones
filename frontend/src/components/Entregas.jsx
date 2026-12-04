@@ -34,9 +34,9 @@ function Entregas() {
 
   const cargarPedidos = useCallback(async () => {
     try {
-      // Pagados y todavía sin entregar
+      // Pagados y todavía sin entregar (en preparación o ya listos)
       const lista = await obtenerOrdenes({
-        estado: "PENDIENTE",
+        estado: "PENDIENTE,LISTA",
         estado_pago: "PAGADA",
       });
 
@@ -153,6 +153,16 @@ function Entregas() {
                 <div className="flex items-start justify-between">
                   <span className="font-bold text-slate-900">
                     {pedido.codigo}
+                    {pedido.mesa && (
+                      <span className="ml-2 rounded-full bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-600">
+                        Mesa {pedido.mesa}
+                      </span>
+                    )}
+                    {pedido.estado === "LISTA" && (
+                      <span className="ml-2 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700">
+                        Lista
+                      </span>
+                    )}
                   </span>
                   <span
                     className={`flex items-center gap-1 text-xs font-medium ${minutos >= 20 && esDeHoy ? "text-amber-600" : "text-slate-400"}`}

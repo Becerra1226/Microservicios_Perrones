@@ -1,4 +1,5 @@
 const mysql = require("mysql2/promise");
+const { randomUUID } = require("crypto");
 require("dotenv").config();
 
 const conection = mysql.createPool({
@@ -10,13 +11,31 @@ const conection = mysql.createPool({
 });
 
 // =========================================
-// Obtener todas las órdenes
+// Obtener órdenes (con filtros opcionales)
 // =========================================
-async function getOrdenes() {
-  const result = await conection.query(`
+async function getOrdenes({ estado, estado_pago } = {}) {
+  const condiciones = [];
+  const valores = [];
+
+  if (estado) {
+    condiciones.push("estado = ?");
+    valores.push(estado);
+  }
+  if (estado_pago) {
+    condiciones.push("estado_pago = ?");
+    valores.push(estado_pago);
+  }
+
+  const where = condiciones.length ? `WHERE ${condiciones.join(" AND ")}` : "";
+
+  const result = await conection.query(
+    `
         SELECT * FROM ordenes
+        ${where}
         ORDER BY fecha_creacion DESC
-    `);
+    `,
+    valores,
+  );
 
   return result[0];
 }
@@ -37,38 +56,44 @@ async function getOrdenById(id) {
 }
 
 // =========================================
-// Crear orden
+// Crear orden con su detalle (todo o nada)
 // =========================================
-async function createOrden(codigo, subtotal, total, estado) {
-  const result = await conection.query(
-    `
-        INSERT INTO ordenes (
-            codigo,
-            subtotal,
-            total,
-            estado
-        )
-        VALUES (?, ?, ?, ?)
-    `,
-    [codigo, subtotal, total, estado],
-  );
+// La orden y todas sus líneas se guardan en una sola transacción:
+// si algo falla, no queda ninguna orden a medias.
+async function createOrdenConDetalle(subtotal, total, detalles) {
+  const conexion = await conection.getConnection();
 
-  return result[0];
-}
+  try {
+    await conexion.beginTransaction();
 
-// =========================================
-// Crear detalle orden
-// =========================================
-async function createDetalleOrden(
-  orden_id,
-  producto_id,
-  nombre_producto,
-  precio_unitario,
-  cantidad,
-  subtotal,
-) {
-  const result = await conection.query(
-    `
+    // El código definitivo se basa en el id; mientras tanto se usa uno temporal único
+    const [orden] = await conexion.query(
+      `
+        INSERT INTO ordenes (codigo, subtotal, total, estado, estado_pago)
+        VALUES (?, ?, ?, 'PENDIENTE', 'PENDIENTE')
+      `,
+      [`TMP-${randomUUID()}`, subtotal, total],
+    );
+
+    const orden_id = orden.insertId;
+    const codigo = `ORD-${String(orden_id).padStart(6, "0")}`;
+
+    await conexion.query(`UPDATE ordenes SET codigo = ? WHERE id = ?`, [
+      codigo,
+      orden_id,
+    ]);
+
+    const filas = detalles.map((d) => [
+      orden_id,
+      d.producto_id,
+      d.nombre_producto,
+      d.precio_unitario,
+      d.cantidad,
+      d.subtotal,
+    ]);
+
+    await conexion.query(
+      `
         INSERT INTO detalle_orden (
             orden_id,
             producto_id,
@@ -77,19 +102,24 @@ async function createDetalleOrden(
             cantidad,
             subtotal
         )
-        VALUES (?, ?, ?, ?, ?, ?)
-    `,
-    [
-      orden_id,
-      producto_id,
-      nombre_producto,
-      precio_unitario,
-      cantidad,
-      subtotal,
-    ],
-  );
+        VALUES ?
+      `,
+      [filas],
+    );
 
-  return result[0];
+    await conexion.commit();
+
+    return { orden_id, codigo };
+  } catch (error) {
+    try {
+      await conexion.rollback();
+    } catch (errorRollback) {
+      console.error("Error al deshacer la transacción", errorRollback);
+    }
+    throw error;
+  } finally {
+    conexion.release();
+  }
 }
 
 // =========================================
@@ -108,19 +138,56 @@ async function getDetalleOrden(orden_id) {
 }
 
 // =========================================
-// Actualizar estado orden
+// Cambiar el estado de servicio de una orden
 // =========================================
-async function updateEstadoOrden(id, estado) {
+// El UPDATE es condicional: solo cambia si la orden sigue en el estado "desde"
+// (y, si se pide, con el estado de pago esperado). Devuelve cuántas filas cambió:
+// 0 significa que alguien más la modificó antes.
+async function cambiarEstado(id, desde, hasta, estadoPago) {
+  let sql = "UPDATE ordenes SET estado = ? WHERE id = ? AND estado = ?";
+  const valores = [hasta, id, desde];
+
+  if (estadoPago) {
+    sql += " AND estado_pago = ?";
+    valores.push(estadoPago);
+  }
+
+  const result = await conection.query(sql, valores);
+
+  return result[0].affectedRows;
+}
+
+// =========================================
+// Marcar una orden como pagada (solo si estaba pendiente y no está cancelada)
+// =========================================
+async function marcarPagada(id) {
   const result = await conection.query(
     `
         UPDATE ordenes
-        SET estado = ?
-        WHERE id = ?
+        SET estado_pago = 'PAGADA'
+        WHERE id = ? AND estado_pago = 'PENDIENTE' AND estado <> 'CANCELADA'
     `,
-    [estado, id],
+    [id],
   );
 
-  return result[0];
+  return result[0].affectedRows;
+}
+
+// =========================================
+// Revertir el pago (solo si la orden sigue pendiente de servicio)
+// =========================================
+// Lo usa facturación para deshacer su cambio si no puede confirmar la factura.
+async function revertirPago(id) {
+  const result = await conection.query(
+    `
+        UPDATE ordenes
+        SET estado_pago = 'PENDIENTE'
+        WHERE id = ? AND estado_pago = 'PAGADA' AND estado = 'PENDIENTE'
+    `,
+    [id],
+  );
+
+  return result[0].affectedRows;
 }
 
 // =========================================
@@ -141,9 +208,10 @@ async function deleteOrden(id) {
 module.exports = {
   getOrdenes,
   getOrdenById,
-  createOrden,
-  createDetalleOrden,
+  createOrdenConDetalle,
   getDetalleOrden,
-  updateEstadoOrden,
+  cambiarEstado,
+  marcarPagada,
+  revertirPago,
   deleteOrden,
 };

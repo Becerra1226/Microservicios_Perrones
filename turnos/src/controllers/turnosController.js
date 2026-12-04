@@ -87,6 +87,43 @@ async function obtenerResumenDeTurno(turno_id, authorization) {
   }
 }
 
+// Pedidos abiertos (por preparar, entregar o cobrar), de cualquier mesa o del mostrador.
+// Con alguno abierto no se puede cerrar un turno: hay que entregarlo, cobrarlo o cancelarlo con su motivo.
+async function obtenerPedidosAbiertos(authorization) {
+  try {
+    const respuesta = await axios.get(`${process.env.ORDENES_URL}/ordenes/abiertas`, {
+      headers: { Authorization: authorization },
+      timeout: 5000,
+    });
+    return (Array.isArray(respuesta.data) ? respuesta.data : []).map((o) => ({
+      id: Number(o.id),
+      codigo: o.codigo,
+      mesa: o.mesa === null || o.mesa === undefined ? null : Number(o.mesa),
+      mesa_nombre: o.mesa_nombre || null,
+      estado: o.estado,
+      estado_pago: o.estado_pago,
+      paga_al_final: Boolean(o.paga_al_final),
+      subtotal: Number(o.subtotal),
+    }));
+  } catch (error) {
+    if (error.response?.status === 401) {
+      throw new ErrorDeServicio(401, "La sesión expiró, inicia sesión de nuevo");
+    }
+    if (!error.response) {
+      throw new ErrorDeServicio(503, "El servicio de órdenes no está disponible");
+    }
+    console.error(error.response?.data || error.message);
+    throw new ErrorDeServicio(502, "Error al consultar los pedidos abiertos");
+  }
+}
+
+// Texto para el aviso: "Mesa 2, Mesa 5, ORD-000123" (máximo 8 nombres)
+function nombrarPedidos(pedidos) {
+  const nombres = pedidos.map((p) => p.mesa_nombre || (p.mesa ? `Mesa ${p.mesa}` : p.codigo));
+  const visibles = nombres.slice(0, 8).join(", ");
+  return nombres.length > 8 ? `${visibles} y ${nombres.length - 8} más` : visibles;
+}
+
 // Dinero devuelto a clientes en este turno, por método (anulaciones y devoluciones ya confirmadas)
 const devuelto = (resumen, metodo) =>
   Number(resumen.devoluciones?.por_metodo?.[metodo]?.total || 0);
@@ -216,6 +253,18 @@ router.get("/turnos/apertura", async (req, res) => {
     res.json(await infoApertura());
   } catch (error) {
     responderError(res, error, "Error al consultar el fondo de la caja");
+  }
+});
+
+// =====================================
+// Pedidos abiertos ahora (los que impiden cerrar el turno)
+// =====================================
+router.get("/turnos/pedidos-abiertos", async (req, res) => {
+  try {
+    const pedidos = await obtenerPedidosAbiertos(req.headers.authorization);
+    res.json({ total: pedidos.length, pedidos });
+  } catch (error) {
+    responderError(res, error, "Error al consultar los pedidos abiertos");
   }
 });
 
@@ -408,6 +457,18 @@ async function cerrarElTurno(req, res, turno) {
   if (deja > resultado.total) {
     return res.status(400).json({
       error: "No puedes dejar en la caja más dinero del que contaste",
+    });
+  }
+
+  // Con pedidos abiertos no se cierra: ese dinero y ese producto todavía están en juego
+  const abiertos = await obtenerPedidosAbiertos(req.headers.authorization);
+  if (abiertos.length > 0) {
+    return res.status(409).json({
+      error:
+        `No puedes cerrar el turno: hay ${abiertos.length} pedido(s) abierto(s) (${nombrarPedidos(abiertos)}). ` +
+        "Entrégalos, cóbralos o cancélalos con su motivo",
+      codigo: "PEDIDOS_ABIERTOS",
+      pedidos: abiertos,
     });
   }
 

@@ -89,6 +89,8 @@ services:
       # Turnos consulta a Facturacion al cerrar (por HTTP, al momento de usarse). Facturacion
       # consulta a Turnos al cobrar: por eso solo Facturacion lo declara en depends_on (sin ciclo).
       FACTURACION_URL: http://facturacion:3004
+      # Tambien consulta a Ordenes (por HTTP, al cerrar) para no dejar cerrar con pedidos abiertos
+      ORDENES_URL: http://ordenes:3002
     depends_on:
       - mysql-server
 

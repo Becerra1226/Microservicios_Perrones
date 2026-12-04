@@ -77,12 +77,21 @@ async function obtenerOrden(orden_id, authorization) {
   }
 }
 
-// Cambia el estado de pago de la orden en el MS Órdenes. Nunca lanza: el que llama
-// decide qué hacer con el resultado (true = quedó como se pidió).
-async function cambiarPagoEnOrdenes(orden_id, estado_pago, authorization) {
+// Cambia el estado de pago de la orden en el MS Órdenes. Lanza el error de axios si
+// falla: el que llama decide qué hacer. Al marcar PAGADA se envía el subtotal cobrado:
+// si la orden cambió mientras tanto (le agregaron productos), órdenes lo rechaza con 409.
+async function cambiarPagoEnOrdenes(
+  orden_id,
+  estado_pago,
+  authorization,
+  subtotal,
+) {
+  const cuerpo = { estado_pago };
+  if (subtotal !== undefined) cuerpo.subtotal = subtotal;
+
   await axios.patch(
     `${process.env.ORDENES_URL}/ordenes/${orden_id}/pago`,
-    { estado_pago },
+    cuerpo,
     opcionesOrdenes(authorization),
   );
 }
@@ -101,9 +110,9 @@ async function revertirPagoEnOrdenes(orden_id, authorization) {
   }
 }
 
-async function marcarOrdenPagada(orden_id, authorization) {
+async function marcarOrdenPagada(orden_id, authorization, subtotal) {
   try {
-    await cambiarPagoEnOrdenes(orden_id, "PAGADA", authorization);
+    await cambiarPagoEnOrdenes(orden_id, "PAGADA", authorization, subtotal);
   } catch (error) {
     // Sin respuesta o error del servidor: no sabemos si alcanzó a marcarla.
     // Se intenta revertir para no dejar la orden pagada sin factura.
@@ -288,7 +297,7 @@ router.post("/facturas", idempotencyMiddleware, async (req, res) => {
       },
       {
         confirmarExterno: async ({ factura_id, codigo }) => {
-          await marcarOrdenPagada(orden_id, authorization);
+          await marcarOrdenPagada(orden_id, authorization, subtotal);
 
           return {
             mensaje: "Factura creada correctamente",

@@ -10,20 +10,40 @@ const conection = mysql.createPool({
   database: process.env.DB_NAME,
 });
 
+// La mesa ya tiene una orden abierta (lo detecta el índice único mesa_activa)
+class MesaOcupadaError extends Error {}
+
+// No se pueden agregar productos a la orden; el motivo dice por qué
+class OrdenNoModificableError extends Error {
+  constructor(motivo) {
+    super(motivo);
+    this.motivo = motivo; // NO_ENCONTRADA | CANCELADA | PAGADA
+  }
+}
+
+function esDuplicado(error) {
+  return error && (error.code === "ER_DUP_ENTRY" || error.errno === 1062);
+}
+
 // =========================================
 // Obtener órdenes (con filtros opcionales)
 // =========================================
-async function getOrdenes({ estado, estado_pago } = {}) {
+// estados: lista de estados (PENDIENTE, LISTA...); estado_pago y mesa: valor único
+async function getOrdenes({ estados, estado_pago, mesa } = {}) {
   const condiciones = [];
   const valores = [];
 
-  if (estado) {
-    condiciones.push("estado = ?");
-    valores.push(estado);
+  if (estados && estados.length > 0) {
+    condiciones.push(`estado IN (${estados.map(() => "?").join(",")})`);
+    valores.push(...estados);
   }
   if (estado_pago) {
     condiciones.push("estado_pago = ?");
     valores.push(estado_pago);
+  }
+  if (mesa) {
+    condiciones.push("mesa = ?");
+    valores.push(mesa);
   }
 
   const where = condiciones.length ? `WHERE ${condiciones.join(" AND ")}` : "";
@@ -56,24 +76,67 @@ async function getOrdenById(id) {
 }
 
 // =========================================
+// Mesas: cada mesa con su orden abierta (si tiene)
+// =========================================
+// La orden abierta de una mesa es la que tiene mesa_activa = número de mesa;
+// el índice único garantiza que hay una sola.
+const SELECT_MESAS = `
+        SELECT m.numero, m.nombre, m.activa,
+               o.id AS orden_id, o.codigo, o.estado, o.estado_pago,
+               o.paga_al_final, o.subtotal, o.total, o.fecha_creacion,
+               (SELECT MAX(d.ronda) FROM detalle_orden d WHERE d.orden_id = o.id) AS rondas
+        FROM mesas m
+        LEFT JOIN ordenes o ON o.mesa_activa = m.numero
+`;
+
+async function getMesas() {
+  const result = await conection.query(
+    `${SELECT_MESAS} WHERE m.activa = 1 ORDER BY m.numero`,
+  );
+
+  return result[0];
+}
+
+async function getMesa(numero) {
+  const result = await conection.query(`${SELECT_MESAS} WHERE m.numero = ?`, [
+    numero,
+  ]);
+
+  return result[0][0] || null;
+}
+
+// =========================================
 // Crear orden con su detalle (todo o nada)
 // =========================================
 // La orden y todas sus líneas se guardan en una sola transacción:
 // si algo falla, no queda ninguna orden a medias.
-async function createOrdenConDetalle(subtotal, total, detalles) {
+// mesa: número de mesa (o null); pagaAlFinal: cuenta abierta que se paga al final.
+async function createOrdenConDetalle(
+  subtotal,
+  total,
+  detalles,
+  { mesa = null, pagaAlFinal = false } = {},
+) {
   const conexion = await conection.getConnection();
 
   try {
     await conexion.beginTransaction();
 
     // El código definitivo se basa en el id; mientras tanto se usa uno temporal único
-    const [orden] = await conexion.query(
-      `
-        INSERT INTO ordenes (codigo, subtotal, total, estado, estado_pago)
-        VALUES (?, ?, ?, 'PENDIENTE', 'PENDIENTE')
+    let orden;
+    try {
+      [orden] = await conexion.query(
+        `
+        INSERT INTO ordenes (codigo, subtotal, total, estado, estado_pago, mesa, paga_al_final)
+        VALUES (?, ?, ?, 'PENDIENTE', 'PENDIENTE', ?, ?)
       `,
-      [`TMP-${randomUUID()}`, subtotal, total],
-    );
+        [`TMP-${randomUUID()}`, subtotal, total, mesa, pagaAlFinal ? 1 : 0],
+      );
+    } catch (error) {
+      // El código temporal es único, así que un duplicado solo puede ser la mesa
+      if (esDuplicado(error) && mesa !== null) throw new MesaOcupadaError();
+      throw error;
+    }
 
     const orden_id = orden.insertId;
     const codigo = `ORD-${String(orden_id).padStart(6, "0")}`;
@@ -90,6 +153,7 @@ async function createOrdenConDetalle(subtotal, total, detalles) {
       d.precio_unitario,
       d.cantidad,
       d.subtotal,
+      1,
     ]);
 
     await conexion.query(
@@ -100,7 +164,8 @@ async function createOrdenConDetalle(subtotal, total, detalles) {
             nombre_producto,
             precio_unitario,
             cantidad,
-            subtotal
+            subtotal,
+            ronda
         )
         VALUES ?
       `,
@@ -123,6 +188,99 @@ async function createOrdenConDetalle(subtotal, total, detalles) {
 }
 
 // =========================================
+// Agregar productos a una orden abierta (una tanda nueva)
+// =========================================
+// Bloquea la fila de la orden mientras trabaja: así dos cajeros que agregan al mismo
+// tiempo quedan en fila, y un cobro simultáneo (que también necesita esa fila) espera
+// a que termine. Solo se puede agregar si la orden no está pagada ni cancelada.
+// Si estaba LISTA o ENTREGADA vuelve a PENDIENTE: cocina tiene algo nuevo que preparar.
+async function agregarProductos(orden_id, detalles) {
+  const conexion = await conection.getConnection();
+
+  try {
+    await conexion.beginTransaction();
+
+    const [ordenes] = await conexion.query(
+      "SELECT id, estado, estado_pago FROM ordenes WHERE id = ? FOR UPDATE",
+      [orden_id],
+    );
+
+    if (ordenes.length === 0) throw new OrdenNoModificableError("NO_ENCONTRADA");
+    if (ordenes[0].estado === "CANCELADA")
+      throw new OrdenNoModificableError("CANCELADA");
+    if (ordenes[0].estado_pago === "PAGADA")
+      throw new OrdenNoModificableError("PAGADA");
+
+    const [maxima] = await conexion.query(
+      "SELECT COALESCE(MAX(ronda), 0) AS ronda FROM detalle_orden WHERE orden_id = ?",
+      [orden_id],
+    );
+    const ronda = Number(maxima[0].ronda) + 1;
+
+    const filas = detalles.map((d) => [
+      orden_id,
+      d.producto_id,
+      d.nombre_producto,
+      d.precio_unitario,
+      d.cantidad,
+      d.subtotal,
+      ronda,
+    ]);
+
+    await conexion.query(
+      `
+        INSERT INTO detalle_orden (
+            orden_id,
+            producto_id,
+            nombre_producto,
+            precio_unitario,
+            cantidad,
+            subtotal,
+            ronda
+        )
+        VALUES ?
+      `,
+      [filas],
+    );
+
+    // Los totales se recalculan siempre desde las líneas: nunca se desfasan
+    await conexion.query(
+      `
+        UPDATE ordenes
+        SET subtotal = (SELECT SUM(subtotal) FROM detalle_orden WHERE orden_id = ?),
+            total = (SELECT SUM(subtotal) FROM detalle_orden WHERE orden_id = ?),
+            estado = CASE WHEN estado IN ('LISTA', 'ENTREGADA') THEN 'PENDIENTE' ELSE estado END
+        WHERE id = ?
+      `,
+      [orden_id, orden_id, orden_id],
+    );
+
+    const [actual] = await conexion.query(
+      "SELECT subtotal, total, estado FROM ordenes WHERE id = ?",
+      [orden_id],
+    );
+
+    await conexion.commit();
+
+    return {
+      ronda,
+      subtotal: Number(actual[0].subtotal),
+      total: Number(actual[0].total),
+      estado: actual[0].estado,
+    };
+  } catch (error) {
+    try {
+      await conexion.rollback();
+    } catch (errorRollback) {
+      console.error("Error al deshacer la transacción", errorRollback);
+    }
+    throw error;
+  } finally {
+    conexion.release();
+  }
+}
+
+// =========================================
 // Obtener detalle de una orden
 // =========================================
 async function getDetalleOrden(orden_id) {
@@ -130,6 +288,7 @@ async function getDetalleOrden(orden_id) {
     `
         SELECT * FROM detalle_orden
         WHERE orden_id = ?
+        ORDER BY ronda, id
     `,
     [orden_id],
   );
@@ -160,29 +319,38 @@ async function cambiarEstado(id, desde, hasta, estadoPago) {
 // =========================================
 // Marcar una orden como pagada (solo si estaba pendiente y no está cancelada)
 // =========================================
-async function marcarPagada(id) {
-  const result = await conection.query(
-    `
+// Si se indica subtotalEsperado, solo se marca si el subtotal sigue siendo ese: así,
+// si alguien agregó productos mientras se cobraba, el cobro se rechaza en vez de dejar
+// productos sin cobrar.
+async function marcarPagada(id, subtotalEsperado) {
+  let sql = `
         UPDATE ordenes
         SET estado_pago = 'PAGADA'
-        WHERE id = ? AND estado_pago = 'PENDIENTE' AND estado <> 'CANCELADA'
-    `,
-    [id],
-  );
+        WHERE id = ? AND estado_pago = 'PENDIENTE' AND estado <> 'CANCELADA'`;
+  const valores = [id];
+
+  if (subtotalEsperado !== undefined && subtotalEsperado !== null) {
+    sql += " AND subtotal = ?";
+    valores.push(subtotalEsperado);
+  }
+
+  const result = await conection.query(sql, valores);
 
   return result[0].affectedRows;
 }
 
 // =========================================
-// Revertir el pago (solo si la orden sigue pendiente de servicio)
+// Revertir el pago
 // =========================================
 // Lo usa facturación para deshacer su cambio si no puede confirmar la factura.
+// Solo si la orden no se ha entregado (o si es una cuenta abierta, que se entrega antes de pagar).
 async function revertirPago(id) {
   const result = await conection.query(
     `
         UPDATE ordenes
         SET estado_pago = 'PENDIENTE'
-        WHERE id = ? AND estado_pago = 'PAGADA' AND estado = 'PENDIENTE'
+        WHERE id = ? AND estado_pago = 'PAGADA'
+          AND (paga_al_final = 1 OR estado IN ('PENDIENTE', 'LISTA'))
     `,
     [id],
   );
@@ -208,10 +376,16 @@ async function deleteOrden(id) {
 module.exports = {
   getOrdenes,
   getOrdenById,
+  getMesas,
+  getMesa,
   createOrdenConDetalle,
+  agregarProductos,
   getDetalleOrden,
   cambiarEstado,
   marcarPagada,
   revertirPago,
   deleteOrden,
+  esDuplicado,
+  MesaOcupadaError,
+  OrdenNoModificableError,
 };

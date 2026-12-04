@@ -4,22 +4,28 @@ const axios = require("axios");
 const ordenesModel = require("../models/ordenesModel");
 
 // Estado de servicio de la orden y estado de cobro son independientes
-const ESTADOS = ["PENDIENTE", "ENTREGADA", "CANCELADA"];
+const ESTADOS = ["PENDIENTE", "LISTA", "ENTREGADA", "CANCELADA"];
 const ESTADOS_PAGO = ["PENDIENTE", "PAGADA"];
 
-// Transiciones permitidas del estado de servicio (ENTREGADA y CANCELADA son finales)
+// Transiciones permitidas del estado de servicio:
+//   PENDIENTE (en preparación) -> LISTA (se llama al cliente / se activa la ficha) -> ENTREGADA
+// LISTA puede volver a PENDIENTE (por si se marcó por error).
+// ENTREGADA y CANCELADA son finales; la única forma de reabrir una cuenta abierta ya
+// entregada es agregarle productos (POST /ordenes/:id/productos), que la devuelve a PENDIENTE.
 const TRANSICIONES = {
-  PENDIENTE: ["ENTREGADA", "CANCELADA"],
+  PENDIENTE: ["LISTA", "ENTREGADA", "CANCELADA"],
+  LISTA: ["PENDIENTE", "ENTREGADA", "CANCELADA"],
   ENTREGADA: [],
   CANCELADA: [],
 };
 
 // Autoservicio: el pedido no se entrega hasta que se paga.
-// Cuando existan las mesas (se sirve y luego se paga) esta regla se desactiva para ellas.
+// Las cuentas abiertas (paga_al_final) se sirven primero y se pagan al final.
 const REQUIERE_PAGO_PARA_ENTREGAR = true;
 
 const MAX_CANTIDAD = 100;
 const MAX_LINEAS = 100;
+const MAX_MESA = 255;
 
 // Error con un código HTTP asociado, para responder de forma clara
 class ErrorDeServicio extends Error {
@@ -84,14 +90,188 @@ function idValido(valor) {
   return id > 0 ? id : null;
 }
 
+// Valida la lista de productos de una orden (o de una tanda nueva)
+function validarLineas(productos) {
+  if (!Array.isArray(productos) || productos.length === 0) {
+    throw new ErrorDeServicio(400, "Debe enviar productos");
+  }
+
+  if (productos.length > MAX_LINEAS) {
+    throw new ErrorDeServicio(
+      400,
+      `Una orden no puede tener más de ${MAX_LINEAS} líneas`,
+    );
+  }
+
+  const lineas = [];
+
+  for (const item of productos) {
+    if (
+      !item ||
+      item.producto_id === undefined ||
+      item.cantidad === undefined
+    ) {
+      throw new ErrorDeServicio(400, "producto_id y cantidad son obligatorios");
+    }
+
+    const producto_id = aEntero(item.producto_id);
+    const cantidad = aEntero(item.cantidad);
+
+    if (!(producto_id > 0)) {
+      throw new ErrorDeServicio(
+        400,
+        "producto_id debe ser un número entero positivo",
+      );
+    }
+
+    if (!(cantidad >= 1 && cantidad <= MAX_CANTIDAD)) {
+      throw new ErrorDeServicio(
+        400,
+        `cantidad debe ser un número entero entre 1 y ${MAX_CANTIDAD}`,
+      );
+    }
+
+    lineas.push({ producto_id, cantidad });
+  }
+
+  return lineas;
+}
+
+// Busca los productos en el MS Productos (una consulta por producto distinto)
+// y arma las líneas con su precio y subtotal, calculados en centavos.
+async function armarDetalle(lineas, authorization) {
+  const ids = [...new Set(lineas.map((l) => l.producto_id))];
+  const catalogo = new Map();
+
+  await Promise.all(
+    ids.map(async (id) => {
+      catalogo.set(id, await obtenerProducto(id, authorization));
+    }),
+  );
+
+  let subtotalCentavos = 0;
+  const detalleOrden = [];
+
+  for (const linea of lineas) {
+    const producto = catalogo.get(linea.producto_id);
+    const precioCentavos = aCentavos(producto.precio);
+
+    if (!Number.isFinite(precioCentavos) || precioCentavos < 0) {
+      throw new ErrorDeServicio(
+        502,
+        `El producto ${linea.producto_id} tiene un precio inválido`,
+      );
+    }
+
+    const subtotalLinea = precioCentavos * linea.cantidad;
+    subtotalCentavos += subtotalLinea;
+
+    detalleOrden.push({
+      producto_id: linea.producto_id,
+      nombre_producto: producto.nombre,
+      precio_unitario: precioCentavos / 100,
+      cantidad: linea.cantidad,
+      subtotal: subtotalLinea / 100,
+    });
+  }
+
+  return { detalleOrden, subtotalGeneral: subtotalCentavos / 100 };
+}
+
+// Da forma a una fila de mesa (con su orden abierta, si tiene)
+function aMesa(fila) {
+  const ocupada = fila.orden_id !== null && fila.orden_id !== undefined;
+
+  return {
+    numero: Number(fila.numero),
+    nombre: fila.nombre,
+    activa: Boolean(fila.activa),
+    ocupada,
+    orden: ocupada
+      ? {
+          id: Number(fila.orden_id),
+          codigo: fila.codigo,
+          estado: fila.estado,
+          estado_pago: fila.estado_pago,
+          paga_al_final: Boolean(fila.paga_al_final),
+          subtotal: Number(fila.subtotal),
+          total: Number(fila.total),
+          fecha_creacion: fila.fecha_creacion,
+          rondas: Number(fila.rondas) || 1,
+        }
+      : null,
+  };
+}
+
+// =========================================
+// Mesas
+// =========================================
+router.get("/mesas", async (req, res) => {
+  try {
+    const filas = await ordenesModel.getMesas();
+
+    res.json(filas.map(aMesa));
+  } catch (error) {
+    console.error(error);
+
+    res.status(500).json({
+      error: "Error al obtener las mesas",
+    });
+  }
+});
+
+router.get("/mesas/:numero", async (req, res) => {
+  try {
+    const numero = idValido(req.params.numero);
+
+    if (!numero) {
+      return res.status(400).json({
+        error: "Número de mesa inválido",
+      });
+    }
+
+    const fila = await ordenesModel.getMesa(numero);
+
+    if (!fila) {
+      return res.status(404).json({
+        error: "Mesa no encontrada",
+      });
+    }
+
+    const mesa = aMesa(fila);
+
+    // Con la orden abierta se incluye su detalle, con la tanda de cada línea
+    if (mesa.orden) {
+      mesa.orden.detalle = await ordenesModel.getDetalleOrden(mesa.orden.id);
+    }
+
+    res.json(mesa);
+  } catch (error) {
+    console.error(error);
+
+    res.status(500).json({
+      error: "Error al obtener la mesa",
+    });
+  }
+});
+
+// =========================================
+// Órdenes
+// =========================================
 router.get("/ordenes", async (req, res) => {
   try {
-    const { estado, estado_pago } = req.query;
+    const { estado, estado_pago, mesa } = req.query;
 
-    if (estado !== undefined && !ESTADOS.includes(estado)) {
-      return res.status(400).json({
-        error: `Estado inválido. Valores permitidos: ${ESTADOS.join(", ")}`,
-      });
+    // estado acepta varios valores separados por coma: ?estado=PENDIENTE,LISTA
+    let estados;
+    if (estado !== undefined) {
+      estados = String(estado).split(",");
+
+      if (!estados.every((e) => ESTADOS.includes(e))) {
+        return res.status(400).json({
+          error: `Estado inválido. Valores permitidos: ${ESTADOS.join(", ")}`,
+        });
+      }
     }
 
     if (estado_pago !== undefined && !ESTADOS_PAGO.includes(estado_pago)) {
@@ -100,7 +280,22 @@ router.get("/ordenes", async (req, res) => {
       });
     }
 
-    var result = await ordenesModel.getOrdenes({ estado, estado_pago });
+    let numeroMesa;
+    if (mesa !== undefined) {
+      numeroMesa = idValido(mesa);
+
+      if (!numeroMesa) {
+        return res.status(400).json({
+          error: "Número de mesa inválido",
+        });
+      }
+    }
+
+    var result = await ordenesModel.getOrdenes({
+      estados,
+      estado_pago,
+      mesa: numeroMesa,
+    });
 
     res.json(result);
   } catch (error) {
@@ -143,113 +338,78 @@ router.get("/ordenes/:id", async (req, res) => {
 
 router.post("/ordenes", async (req, res) => {
   try {
-    const productos = (req.body || {}).productos;
+    const cuerpo = req.body || {};
+    const lineas = validarLineas(cuerpo.productos);
 
-    if (!Array.isArray(productos) || productos.length === 0) {
-      return res.status(400).json({
-        error: "Debe enviar productos",
-      });
+    // =========================================
+    // Mesa (opcional) y cuenta abierta
+    // =========================================
+    let mesa = null;
+
+    if (cuerpo.mesa !== undefined && cuerpo.mesa !== null && cuerpo.mesa !== "") {
+      mesa = aEntero(cuerpo.mesa);
+
+      if (!(mesa > 0 && mesa <= MAX_MESA)) {
+        throw new ErrorDeServicio(400, "La mesa debe ser un número entero positivo");
+      }
     }
 
-    if (productos.length > MAX_LINEAS) {
-      return res.status(400).json({
-        error: `Una orden no puede tener más de ${MAX_LINEAS} líneas`,
-      });
+    const pagaAlFinal = cuerpo.paga_al_final === true || cuerpo.paga_al_final === 1;
+
+    if (pagaAlFinal && mesa === null) {
+      throw new ErrorDeServicio(400, "Una cuenta abierta necesita una mesa");
     }
 
-    // =========================================
-    // Validar las líneas de la orden
-    // =========================================
-    const lineas = [];
+    if (mesa !== null) {
+      const fila = await ordenesModel.getMesa(mesa);
 
-    for (const item of productos) {
-      if (
-        !item ||
-        item.producto_id === undefined ||
-        item.cantidad === undefined
-      ) {
-        return res.status(400).json({
-          error: "producto_id y cantidad son obligatorios",
-        });
+      if (!fila) {
+        throw new ErrorDeServicio(404, `La mesa ${mesa} no existe`);
       }
-
-      const producto_id = aEntero(item.producto_id);
-      const cantidad = aEntero(item.cantidad);
-
-      if (!(producto_id > 0)) {
-        return res.status(400).json({
-          error: "producto_id debe ser un número entero positivo",
-        });
+      if (!fila.activa) {
+        throw new ErrorDeServicio(409, `La ${fila.nombre} no está disponible`);
       }
-
-      if (!(cantidad >= 1 && cantidad <= MAX_CANTIDAD)) {
-        return res.status(400).json({
-          error: `cantidad debe ser un número entero entre 1 y ${MAX_CANTIDAD}`,
-        });
-      }
-
-      lineas.push({ producto_id, cantidad });
-    }
-
-    // =========================================
-    // Obtener productos desde MS Productos (una consulta por producto distinto)
-    // =========================================
-    const ids = [...new Set(lineas.map((l) => l.producto_id))];
-    const catalogo = new Map();
-
-    await Promise.all(
-      ids.map(async (id) => {
-        catalogo.set(
-          id,
-          await obtenerProducto(id, req.headers.authorization),
-        );
-      }),
-    );
-
-    // =========================================
-    // Calcular totales en centavos
-    // =========================================
-    let subtotalCentavos = 0;
-    const detalleOrden = [];
-
-    for (const linea of lineas) {
-      const producto = catalogo.get(linea.producto_id);
-      const precioCentavos = aCentavos(producto.precio);
-
-      if (!Number.isFinite(precioCentavos) || precioCentavos < 0) {
+      if (fila.orden_id) {
         throw new ErrorDeServicio(
-          502,
-          `El producto ${linea.producto_id} tiene un precio inválido`,
+          409,
+          `La ${fila.nombre} ya tiene una orden abierta (${fila.codigo})`,
         );
       }
-
-      const subtotalLinea = precioCentavos * linea.cantidad;
-      subtotalCentavos += subtotalLinea;
-
-      detalleOrden.push({
-        producto_id: linea.producto_id,
-        nombre_producto: producto.nombre,
-        precio_unitario: precioCentavos / 100,
-        cantidad: linea.cantidad,
-        subtotal: subtotalLinea / 100,
-      });
     }
 
-    const subtotalGeneral = subtotalCentavos / 100;
+    // =========================================
+    // Productos y totales
+    // =========================================
+    const { detalleOrden, subtotalGeneral } = await armarDetalle(
+      lineas,
+      req.headers.authorization,
+    );
 
     // =========================================
     // Crear orden y detalle en una sola transacción
     // =========================================
-    const { orden_id, codigo } = await ordenesModel.createOrdenConDetalle(
-      subtotalGeneral,
-      subtotalGeneral,
-      detalleOrden,
-    );
+    let creada;
+    try {
+      creada = await ordenesModel.createOrdenConDetalle(
+        subtotalGeneral,
+        subtotalGeneral,
+        detalleOrden,
+        { mesa, pagaAlFinal },
+      );
+    } catch (error) {
+      // Otra persona tomó la mesa justo antes (lo detecta el índice único)
+      if (error instanceof ordenesModel.MesaOcupadaError) {
+        throw new ErrorDeServicio(409, `La mesa ${mesa} ya tiene una orden abierta`);
+      }
+      throw error;
+    }
 
     res.status(201).json({
       mensaje: "Orden creada correctamente",
-      orden_id: orden_id,
-      codigo: codigo,
+      orden_id: creada.orden_id,
+      codigo: creada.codigo,
+      mesa,
+      paga_al_final: pagaAlFinal,
       estado: "PENDIENTE",
       estado_pago: "PENDIENTE",
       subtotal: subtotalGeneral,
@@ -265,6 +425,66 @@ router.post("/ordenes", async (req, res) => {
 
     res.status(500).json({
       error: "Error al crear la orden",
+    });
+  }
+});
+
+// Agrega una tanda de productos a una orden abierta (sin pagar ni cancelar)
+router.post("/ordenes/:id/productos", async (req, res) => {
+  try {
+    const id = idValido(req.params.id);
+
+    if (!id) {
+      throw new ErrorDeServicio(400, "Id de orden inválido");
+    }
+
+    const lineas = validarLineas((req.body || {}).productos);
+
+    const { detalleOrden } = await armarDetalle(
+      lineas,
+      req.headers.authorization,
+    );
+
+    let resultado;
+    try {
+      resultado = await ordenesModel.agregarProductos(id, detalleOrden);
+    } catch (error) {
+      if (error instanceof ordenesModel.OrdenNoModificableError) {
+        if (error.motivo === "NO_ENCONTRADA") {
+          throw new ErrorDeServicio(404, "Orden no encontrada");
+        }
+        if (error.motivo === "CANCELADA") {
+          throw new ErrorDeServicio(
+            409,
+            "No se pueden agregar productos a una orden cancelada",
+          );
+        }
+        throw new ErrorDeServicio(
+          409,
+          "La orden ya está pagada: no se le pueden agregar productos, crea una orden nueva",
+        );
+      }
+      throw error;
+    }
+
+    res.status(201).json({
+      mensaje: "Productos agregados correctamente",
+      orden_id: id,
+      ronda: resultado.ronda,
+      estado: resultado.estado,
+      subtotal: resultado.subtotal,
+      total: resultado.total,
+      productos: detalleOrden,
+    });
+  } catch (error) {
+    if (error instanceof ErrorDeServicio) {
+      return res.status(error.status).json({ error: error.message });
+    }
+
+    console.error(error);
+
+    res.status(500).json({
+      error: "Error al agregar los productos",
     });
   }
 });
@@ -303,6 +523,7 @@ router.patch("/ordenes/:id/estado", async (req, res) => {
     }
 
     const orden = ordenes[0];
+    const pagaAlFinal = Boolean(orden.paga_al_final);
 
     if (!TRANSICIONES[orden.estado].includes(estado)) {
       return res.status(409).json({
@@ -310,9 +531,11 @@ router.patch("/ordenes/:id/estado", async (req, res) => {
       });
     }
 
+    const exigePagoParaEntregar = REQUIERE_PAGO_PARA_ENTREGAR && !pagaAlFinal;
+
     if (
       estado === "ENTREGADA" &&
-      REQUIERE_PAGO_PARA_ENTREGAR &&
+      exigePagoParaEntregar &&
       orden.estado_pago !== "PAGADA"
     ) {
       return res.status(409).json({
@@ -320,16 +543,30 @@ router.patch("/ordenes/:id/estado", async (req, res) => {
       });
     }
 
-    if (estado === "CANCELADA" && orden.estado_pago === "PAGADA") {
-      return res.status(409).json({
-        error: "No se puede cancelar una orden que ya está pagada",
-      });
+    if (estado === "CANCELADA") {
+      if (orden.estado_pago === "PAGADA") {
+        return res.status(409).json({
+          error: "No se puede cancelar una orden que ya está pagada",
+        });
+      }
+
+      // Con varias tandas, las primeras pudieron servirse ya: cancelar todo
+      // borraría lo que el cliente ya consumió
+      const detalle = await ordenesModel.getDetalleOrden(id);
+      const tandas = Math.max(1, ...detalle.map((linea) => Number(linea.ronda)));
+
+      if (tandas > 1) {
+        return res.status(409).json({
+          error:
+            "La orden tiene varias tandas y no se puede cancelar completa; cóbrala o habla con el administrador",
+        });
+      }
     }
 
     // El UPDATE vuelve a exigir las mismas condiciones, por si alguien más
     // modificó la orden entre la consulta de arriba y este cambio
     let pagoExigido;
-    if (estado === "ENTREGADA" && REQUIERE_PAGO_PARA_ENTREGAR) {
+    if (estado === "ENTREGADA" && exigePagoParaEntregar) {
       pagoExigido = "PAGADA";
     } else if (estado === "CANCELADA") {
       pagoExigido = "PENDIENTE";
@@ -360,11 +597,13 @@ router.patch("/ordenes/:id/estado", async (req, res) => {
   }
 });
 
-// Lo usa el MS Facturación al emitir (PAGADA) o al deshacer (PENDIENTE) una factura
+// Lo usa el MS Facturación al emitir (PAGADA) o al deshacer (PENDIENTE) una factura.
+// Al marcar PAGADA puede enviar el subtotal que cobró: si la orden ya cambió
+// (por ejemplo, le agregaron productos), el cobro se rechaza.
 router.patch("/ordenes/:id/pago", async (req, res) => {
   try {
     const id = idValido(req.params.id);
-    const { estado_pago } = req.body || {};
+    const { estado_pago, subtotal } = req.body || {};
 
     if (!id) {
       return res.status(400).json({
@@ -382,6 +621,17 @@ router.patch("/ordenes/:id/pago", async (req, res) => {
       return res.status(400).json({
         error: "Estado de pago inválido",
       });
+    }
+
+    let subtotalEsperado;
+    if (subtotal !== undefined && subtotal !== null) {
+      subtotalEsperado = Number(subtotal);
+
+      if (!Number.isFinite(subtotalEsperado) || subtotalEsperado < 0) {
+        return res.status(400).json({
+          error: "El subtotal debe ser un número válido",
+        });
+      }
     }
 
     const ordenes = await ordenesModel.getOrdenById(id);
@@ -406,17 +656,41 @@ router.patch("/ordenes/:id/pago", async (req, res) => {
           error: "La orden ya está pagada",
         });
       }
-    } else if (orden.estado_pago !== "PAGADA" || orden.estado !== "PENDIENTE") {
+
+      if (
+        subtotalEsperado !== undefined &&
+        aCentavos(subtotalEsperado) !== aCentavos(orden.subtotal)
+      ) {
+        return res.status(409).json({
+          error:
+            "La orden cambió mientras se cobraba (le agregaron productos), revisa el total e inténtalo de nuevo",
+        });
+      }
+    } else if (
+      orden.estado_pago !== "PAGADA" ||
+      !(orden.paga_al_final || ["PENDIENTE", "LISTA"].includes(orden.estado))
+    ) {
       return res.status(409).json({
         error:
           "Solo se puede revertir el pago de una orden pagada que aún no se ha entregado",
       });
     }
 
-    const filas =
-      estado_pago === "PAGADA"
-        ? await ordenesModel.marcarPagada(id)
-        : await ordenesModel.revertirPago(id);
+    let filas;
+    try {
+      filas =
+        estado_pago === "PAGADA"
+          ? await ordenesModel.marcarPagada(id, subtotalEsperado)
+          : await ordenesModel.revertirPago(id);
+    } catch (error) {
+      // Al reabrir una cuenta ya cerrada, su mesa pudo haber sido tomada por otra orden
+      if (ordenesModel.esDuplicado(error)) {
+        return res.status(409).json({
+          error: "La mesa ya fue ocupada por otra orden: no se puede reabrir esta cuenta",
+        });
+      }
+      throw error;
+    }
 
     if (filas === 0) {
       return res.status(409).json({

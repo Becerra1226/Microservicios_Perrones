@@ -603,7 +603,9 @@ if (($lt.Status -eq 200) -and $lt.Data.token) {
       }
       Check "ya no hay turno abierto" ($null -eq (Invoke-Api "GET" "$TurnosUrl/turnos/actual" $null $tt $null).Data.turno)
       Check "cerrar de nuevo -> 404" ((Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{} } $tt $null).Status -eq 404)
-      Check "mis turnos incluye el que cerre" ((@((Invoke-Api "GET" "$TurnosUrl/turnos/mios" $null $tt $null).Data) | Where-Object { [int64]$_.id -eq $turnoId }).Count -eq 1)
+      $mios = Invoke-Api "GET" "$TurnosUrl/turnos/mios" $null $tt $null
+      $miosEsteTurno = @(@($mios.Data) | Where-Object { [int64]$_.id -eq $turnoId })
+      Check "mis turnos incluye el que cerre" (($mios.Status -eq 200) -and ($miosEsteTurno.Count -eq 1)) ("estado " + $mios.Status + " " + $mios.Text)
       $ot3 = Nueva-Orden $tt $pid_ 1
       if ($ot3.Status -eq 201) {
         $f3 = Facturar $tt ([int64]$ot3.Data.orden_id) @(@{ metodo_pago = "EFECTIVO"; valor = $precio }) 0 $null
@@ -613,7 +615,8 @@ if (($lt.Status -eq 200) -and $lt.Data.token) {
 
       # --- historial del ADMIN y cierre de un turno ajeno ---
       $hist = Invoke-Api "GET" "$TurnosUrl/turnos?estado=CERRADO" $null $token $null
-      Check "ADMIN: historial de turnos cerrados -> 200 y trae el de la prueba" (($hist.Status -eq 200) -and (@($hist.Data) | Where-Object { [int64]$_.id -eq $turnoId }).Count -eq 1)
+      $histEsteTurno = @(@($hist.Data) | Where-Object { [int64]$_.id -eq $turnoId })
+      Check "ADMIN: historial de turnos cerrados -> 200 y trae el de la prueba" (($hist.Status -eq 200) -and ($histEsteTurno.Count -eq 1)) ("estado " + $hist.Status + " " + $hist.Text)
       Check "historial con estado inventado -> 400" ((Invoke-Api "GET" "$TurnosUrl/turnos?estado=XX" $null $token $null).Status -eq 400)
       Check "historial con fecha invalida -> 400" ((Invoke-Api "GET" "$TurnosUrl/turnos?desde=ayer" $null $token $null).Status -eq 400)
       $ab2 = Invoke-Api "POST" "$TurnosUrl/turnos/abrir" @{ base_efectivo = 0 } $tt $null

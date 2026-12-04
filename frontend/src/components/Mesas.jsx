@@ -139,6 +139,12 @@ function Mesas() {
   }, [cargar, refrescar]);
 
   const abrirPanel = (mesa) => {
+    // Mesa libre: no hay nada que ver, se pasa directo a tomar el pedido
+    if (!mesa.orden) {
+      navigate("/pedido", { state: { mesa: mesa.numero } });
+      return;
+    }
+
     seleccionadaRef.current = mesa.numero;
     setSeleccionada(mesa.numero);
     setDetalle(null);

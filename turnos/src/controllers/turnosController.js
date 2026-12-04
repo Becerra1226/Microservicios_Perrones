@@ -8,7 +8,6 @@ const { aPesos, validarConteo, MAX_PESOS } = require("../utils/denominaciones");
 
 const MAX_NOTAS = 255;
 const MAX_COMPROBANTES = 500;
-const MAX_VENTAS_DATAFONO = 100000;
 
 // Error con un código HTTP asociado, para responder de forma clara
 class ErrorDeServicio extends Error {
@@ -57,9 +56,6 @@ function darFormato(fila) {
     efectivo_retirado: numero(fila.efectivo_retirado),
     comprobantes_total: numero(fila.comprobantes_total),
     comprobantes_cantidad: numero(fila.comprobantes_cantidad),
-    tarjeta_pagos: numero(fila.tarjeta_pagos),
-    transferencia_pagos: numero(fila.transferencia_pagos),
-    datafono_cantidad: numero(fila.datafono_cantidad),
     datafono_total: numero(fila.datafono_total),
     conteo_cierre: json(fila.conteo_cierre),
     notas: fila.notas,
@@ -132,34 +128,19 @@ function validarTexto(valor, nombre) {
   return { texto: valor.trim() || null };
 }
 
-// Lo que el cajero lee en el cierre del datáfono: cuántas ventas y cuánto recaudó.
-// Es opcional, pero si se da uno hay que dar los dos. Devuelve { cantidad, total } (ambos null
-// si no se dio) o { error }.
+// El total que el cajero lee en el cierre del datáfono. Es opcional. Devuelve { total }
+// (null si no se dio) o { error }.
 function validarDatafono(cuerpo) {
-  const dioCantidad = cuerpo.datafono_cantidad !== undefined && cuerpo.datafono_cantidad !== null && cuerpo.datafono_cantidad !== "";
-  const dioTotal = cuerpo.datafono_total !== undefined && cuerpo.datafono_total !== null && cuerpo.datafono_total !== "";
+  const valor = cuerpo.datafono_total;
+  if (valor === undefined || valor === null || valor === "") return { total: null };
 
-  if (!dioCantidad && !dioTotal) return { cantidad: null, total: null };
-
-  if (dioCantidad !== dioTotal) {
-    return {
-      error: "Del datáfono indica la cantidad de ventas y el valor recaudado (o ninguno de los dos)",
-    };
-  }
-
-  const cantidad = aPesos(cuerpo.datafono_cantidad);
-  const total = aPesos(cuerpo.datafono_total);
-
-  if (!(cantidad >= 0 && cantidad <= MAX_VENTAS_DATAFONO)) {
-    return { error: "La cantidad de ventas del datáfono debe ser un número entero (0 o más)" };
-  }
+  const total = aPesos(valor);
   if (!(total >= 0 && total <= MAX_PESOS)) {
     return {
-      error: "El valor recaudado del datáfono debe ser un entero en pesos (sin decimales)",
+      error: "El total del datáfono debe ser un entero en pesos (sin decimales)",
     };
   }
-
-  return { cantidad, total };
+  return { total };
 }
 
 function validarId(valor) {
@@ -431,9 +412,6 @@ async function cerrarElTurno(req, res, turno) {
     efectivo_retirado: contado - deja,
     comprobantes_total: comprobantes.total,
     comprobantes_cantidad: comprobantes.cantidad,
-    tarjeta_pagos: Number(resumen.por_metodo?.TARJETA?.pagos || 0),
-    transferencia_pagos: Number(resumen.por_metodo?.TRANSFERENCIA?.pagos || 0),
-    datafono_cantidad: datafono.cantidad,
     datafono_total: datafono.total,
     conteo_cierre: resultado.conteo,
     notas: textoNotas.texto,

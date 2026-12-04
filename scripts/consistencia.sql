@@ -5,7 +5,7 @@
 --   docker cp scripts\consistencia.sql perrones_db:/tmp/consistencia.sql
 --   docker exec perrones_db sh -c "mysql -uroot -t < /tmp/consistencia.sql"
 --
--- Lo ideal es que TODAS las consultas devuelvan 0 filas (la ultima es solo informativa).
+-- Lo ideal es que las consultas 1 a 10 devuelvan 0 filas (la 11 y la 12 son solo informativas).
 SET NAMES utf8mb4;
 
 SELECT '1. Ordenes PAGADA sin factura (el caso [CRITICO] de los logs)' AS revision;
@@ -32,10 +32,10 @@ SELECT id, codigo, subtotal, propina, total
 FROM facturacion.facturas
 WHERE total <> subtotal + COALESCE(propina, 0);
 
-SELECT '5. Ordenes ENTREGADA que no estan pagadas' AS revision;
-SELECT id, codigo, estado, estado_pago
+SELECT '5. Ordenes ENTREGADA sin pagar que NO son cuenta abierta' AS revision;
+SELECT id, codigo, estado, estado_pago, paga_al_final
 FROM ordenes.ordenes
-WHERE estado = 'ENTREGADA' AND estado_pago <> 'PAGADA';
+WHERE estado = 'ENTREGADA' AND estado_pago <> 'PAGADA' AND paga_al_final = 0;
 
 SELECT '6. Ordenes CANCELADA que figuran como pagadas' AS revision;
 SELECT id, codigo, estado, estado_pago
@@ -49,8 +49,33 @@ SELECT 'orden', id, codigo FROM ordenes.ordenes WHERE codigo NOT LIKE 'ORD-%'
 UNION ALL
 SELECT 'clave', id, idempotency_key FROM facturacion.idempotency_keys WHERE response = '{}';
 
-SELECT '8. (informativo) Ordenes por estado' AS revision;
+SELECT '8. Ordenes cuyo subtotal no es la suma de sus lineas' AS revision;
+SELECT o.id, o.codigo, o.subtotal, COALESCE(SUM(d.subtotal), 0) AS suma_lineas
+FROM ordenes.ordenes o
+LEFT JOIN ordenes.detalle_orden d ON d.orden_id = o.id
+GROUP BY o.id, o.codigo, o.subtotal
+HAVING o.subtotal <> COALESCE(SUM(d.subtotal), 0);
+
+SELECT '9. Facturas cuyo subtotal no es el de su orden (se agregaron productos despues de cobrar)' AS revision;
+SELECT f.id, f.codigo, f.subtotal AS subtotal_factura, o.subtotal AS subtotal_orden
+FROM facturacion.facturas f
+JOIN ordenes.ordenes o ON o.id = f.orden_id
+WHERE f.subtotal <> o.subtotal;
+
+SELECT '10. Mesas con una orden abierta que ya esta pagada y entregada (no deberia ocupar la mesa)' AS revision;
+SELECT m.numero, o.id, o.codigo, o.estado, o.estado_pago
+FROM ordenes.mesas m
+JOIN ordenes.ordenes o ON o.mesa_activa = m.numero
+WHERE o.estado = 'ENTREGADA' AND o.estado_pago = 'PAGADA';
+
+SELECT '11. (informativo) Ordenes por estado' AS revision;
 SELECT estado, estado_pago, COUNT(*) AS cantidad
 FROM ordenes.ordenes
 GROUP BY estado, estado_pago
 ORDER BY estado, estado_pago;
+
+SELECT '12. (informativo) Mesas ocupadas ahora' AS revision;
+SELECT m.numero, o.codigo, o.estado, o.estado_pago, o.paga_al_final, o.total
+FROM ordenes.mesas m
+JOIN ordenes.ordenes o ON o.mesa_activa = m.numero
+ORDER BY m.numero;

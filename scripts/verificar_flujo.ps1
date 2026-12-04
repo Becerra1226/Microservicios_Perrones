@@ -9,6 +9,8 @@
       -Password    contrasena (si no la pasas, te la pide)
       -Limpiar     al terminar borra de la base de datos lo que creo la prueba
 
+  La seccion de mesas usa UNA mesa libre del tablero (si no hay ninguna libre se omite).
+
   IMPORTANTE: crea ordenes y facturas de PRUEBA en tu base de datos real.
   Al final imprime (y guarda en scripts\limpiar_pruebas.sql) el SQL para borrarlas.
 #>
@@ -95,6 +97,31 @@ function Facturar($token, $ordenId, $pagos, $propina, $key) {
 }
 
 function Obtener-Orden($token, $id) { return (Invoke-Api "GET" "$OrdenesUrl/ordenes/$id" $null $token $null) }
+
+# --- Ayudas para las pruebas de mesas ---
+function Nueva-OrdenMesa($token, $productoId, $cantidad, $mesa, $abierta) {
+  $body = @{ productos = @(@{ producto_id = $productoId; cantidad = $cantidad }); mesa = $mesa }
+  if ($abierta) { $body["paga_al_final"] = $true }
+  $r = Invoke-Api "POST" "$OrdenesUrl/ordenes" $body $token $null
+  if ($r.Status -eq 201) { $script:ordenesCreadas += [int64]$r.Data.orden_id }
+  return $r
+}
+
+function Agregar-Productos($token, $ordenId, $productoId, $cantidad) {
+  return (Invoke-Api "POST" "$OrdenesUrl/ordenes/$ordenId/productos" @{ productos = @(@{ producto_id = $productoId; cantidad = $cantidad }) } $token $null)
+}
+
+function Cambiar-Estado($token, $id, $estado) {
+  return (Invoke-Api "PATCH" "$OrdenesUrl/ordenes/$id/estado" @{ estado = $estado } $token $null)
+}
+
+function Obtener-Mesa($token, $numero) { return (Invoke-Api "GET" "$OrdenesUrl/mesas/$numero" $null $token $null) }
+
+# Cobra una orden completa: subtotal exacto en efectivo y sin propina
+function Facturar-Todo($token, $ordenId) {
+  $o = Obtener-Orden $token $ordenId
+  return (Facturar $token $ordenId @(@{ metodo_pago = "EFECTIVO"; valor = [int64]$o.Data.subtotal }) 0 $null)
+}
 
 # Lanza N peticiones de factura AL MISMO TIEMPO (procesos separados que esperan una hora de arranque comun)
 function Facturar-Simultaneo($token, $ordenId, $valor, $cantidad, $mismaClave) {
@@ -227,7 +254,93 @@ $deEsa2 = @($todas | Where-Object { [int64]$_.orden_id -eq $os2Id })
 Check "y tambien quedo UNA sola factura" ($deEsa2.Count -eq 1) ("facturas: " + $deEsa2.Count)
 foreach ($x in $deEsa2) { if ($script:facturasCreadas -notcontains [int64]$x.id) { $script:facturasCreadas += [int64]$x.id } }
 
-Titulo "10. Coherencia de TODOS los datos (ordenes vs facturas)"
+Titulo "10. Mesas: cuentas abiertas, tandas, estado LISTA y candado del total"
+$tablero = Invoke-Api "GET" "$OrdenesUrl/mesas" $null $token $null
+Check "GET /mesas -> 200 con las mesas del tablero" (($tablero.Status -eq 200) -and (@($tablero.Data).Count -ge 1)) ("estado " + $tablero.Status + " " + $tablero.Text)
+$libre = @($tablero.Data) | Where-Object { -not $_.ocupada } | Select-Object -First 1
+if ($null -eq $libre) {
+  Write-Host "  No hay ninguna mesa libre: se omite esta seccion (libera una y vuelve a correr el script)." -ForegroundColor Yellow
+} else {
+  $M = [int]$libre.numero
+  Write-Host ("  Mesa de prueba: " + $M)
+
+  # --- cuenta abierta con varias tandas ---
+  $a = Nueva-OrdenMesa $token $pid_ 1 $M $true
+  Check "cuenta abierta en una mesa libre -> 201" ($a.Status -eq 201) ("estado " + $a.Status + " " + $a.Text)
+  $aId = [int64]$a.Data.orden_id
+  $precio = [int64]$a.Data.subtotal
+  $m1 = Obtener-Mesa $token $M
+  Check "la mesa aparece ocupada con esa orden y 1 linea" (($m1.Data.ocupada -eq $true) -and ([int64]$m1.Data.orden.id -eq $aId) -and (@($m1.Data.orden.detalle).Count -eq 1))
+  Check "otra orden en la misma mesa -> 409" ((Nueva-OrdenMesa $token $pid_ 1 $M $true).Status -eq 409)
+  $t2 = Agregar-Productos $token $aId $pid_ 2
+  Check "agregar productos (tanda 2) -> 201" ($t2.Status -eq 201) ("estado " + $t2.Status + " " + $t2.Text)
+  Check "es la tanda 2 y el subtotal paso a 3 unidades" (($t2.Data.ronda -eq 2) -and ([int64]$t2.Data.subtotal -eq (3 * $precio))) ("ronda " + $t2.Data.ronda + ", subtotal " + $t2.Data.subtotal)
+  $m2 = Obtener-Mesa $token $M
+  Check "el tablero ve 2 lineas y 2 tandas" ((@($m2.Data.orden.detalle).Count -eq 2) -and ([int]$m2.Data.orden.rondas -eq 2))
+  Check "marcar LISTA -> 200" ((Cambiar-Estado $token $aId "LISTA").Status -eq 200)
+  $t3 = Agregar-Productos $token $aId $pid_ 1
+  Check "agregar a una orden LISTA -> 201 y vuelve a PENDIENTE" (($t3.Status -eq 201) -and ($t3.Data.estado -eq "PENDIENTE")) ("estado " + $t3.Status + " " + $t3.Data.estado)
+  Check "cancelar una cuenta con varias tandas -> 409" ((Cambiar-Estado $token $aId "CANCELADA").Status -eq 409)
+  Check "cuenta abierta: entregar sin pagar -> 200" ((Cambiar-Estado $token $aId "ENTREGADA").Status -eq 200)
+  $t4 = Agregar-Productos $token $aId $pid_ 1
+  Check "agregar a una orden ENTREGADA sin pagar -> 201 y vuelve a PENDIENTE" (($t4.Status -eq 201) -and ($t4.Data.estado -eq "PENDIENTE")) ("estado " + $t4.Status + " " + $t4.Data.estado)
+  Check "entregar de nuevo -> 200" ((Cambiar-Estado $token $aId "ENTREGADA").Status -eq 200)
+  $fa = Facturar-Todo $token $aId
+  Check "cobrar la cuenta abierta ya entregada -> 201" ($fa.Status -eq 201) ("estado " + $fa.Status + " " + $fa.Text)
+  $aFin = Obtener-Orden $token $aId
+  Check "queda ENTREGADA y PAGADA" (($aFin.Data.estado -eq "ENTREGADA") -and ($aFin.Data.estado_pago -eq "PAGADA")) ("estado=" + $aFin.Data.estado + " pago=" + $aFin.Data.estado_pago)
+  Check "la mesa quedo libre" ((Obtener-Mesa $token $M).Data.ocupada -eq $false)
+  Check "agregar productos a una orden pagada -> 409" ((Agregar-Productos $token $aId $pid_ 1).Status -eq 409)
+
+  # --- pedido que paga primero (ficha) ---
+  $b = Nueva-OrdenMesa $token $pid_ 1 $M $false
+  Check "pedido que paga primero en la mesa recien liberada -> 201" ($b.Status -eq 201) ("estado " + $b.Status + " " + $b.Text)
+  $bId = [int64]$b.Data.orden_id
+  Check "sin pagar: entregar -> 409" ((Cambiar-Estado $token $bId "ENTREGADA").Status -eq 409)
+  Check "marcar LISTA -> 200" ((Cambiar-Estado $token $bId "LISTA").Status -eq 200)
+  Check "sin pagar y LISTA: entregar -> 409" ((Cambiar-Estado $token $bId "ENTREGADA").Status -eq 409)
+  $fb = Facturar-Todo $token $bId
+  Check "cobrar -> 201" ($fb.Status -eq 201) ("estado " + $fb.Status + " " + $fb.Text)
+  $bPag = Obtener-Orden $token $bId
+  Check "pagada pero sin entregar: sigue LISTA" (($bPag.Data.estado -eq "LISTA") -and ($bPag.Data.estado_pago -eq "PAGADA")) ("estado=" + $bPag.Data.estado + " pago=" + $bPag.Data.estado_pago)
+  Check "la mesa sigue ocupada hasta entregar (otra orden -> 409)" ((Nueva-OrdenMesa $token $pid_ 1 $M $false).Status -eq 409)
+  Check "agregar productos a un pedido pagado -> 409" ((Agregar-Productos $token $bId $pid_ 1).Status -eq 409)
+  Check "entregar -> 200" ((Cambiar-Estado $token $bId "ENTREGADA").Status -eq 200)
+  Check "la mesa quedo libre" ((Obtener-Mesa $token $M).Data.ocupada -eq $false)
+
+  # --- candado del total: cobrar un subtotal que ya cambio ---
+  $c = Nueva-OrdenMesa $token $pid_ 1 $M $true
+  Check "nueva cuenta abierta -> 201" ($c.Status -eq 201) ("estado " + $c.Status + " " + $c.Text)
+  $cId = [int64]$c.Data.orden_id
+  $s1 = [int64]$c.Data.subtotal
+  $null = Agregar-Productos $token $cId $pid_ 1
+  $viejo = Invoke-Api "PATCH" "$OrdenesUrl/ordenes/$cId/pago" @{ estado_pago = "PAGADA"; subtotal = $s1 } $token $null
+  Check "cobrar con el subtotal viejo (ya agregaron productos) -> 409" ($viejo.Status -eq 409) ("estado " + $viejo.Status + " " + $viejo.Text)
+  Check "y la orden sigue sin pagar" ((Obtener-Orden $token $cId).Data.estado_pago -eq "PENDIENTE")
+  $fc2 = Facturar-Todo $token $cId
+  Check "cobrar con el total actual -> 201" ($fc2.Status -eq 201) ("estado " + $fc2.Status + " " + $fc2.Text)
+  $fcDet = Invoke-Api "GET" "$FacturacionUrl/facturas/$($fc2.Data.factura_id)" $null $token $null
+  Check "la factura guardo el subtotal completo (2 unidades)" ([int64]$fcDet.Data.subtotal -eq (2 * $s1)) ("subtotal factura: " + $fcDet.Data.subtotal)
+  Check "entregar -> 200" ((Cambiar-Estado $token $cId "ENTREGADA").Status -eq 200)
+  Check "la mesa quedo libre" ((Obtener-Mesa $token $M).Data.ocupada -eq $false)
+
+  # --- cancelar ---
+  $d = Nueva-OrdenMesa $token $pid_ 1 $M $true
+  Check "otra cuenta abierta -> 201" ($d.Status -eq 201) ("estado " + $d.Status + " " + $d.Text)
+  $dId = [int64]$d.Data.orden_id
+  Check "cancelar una cuenta de una sola tanda -> 200" ((Cambiar-Estado $token $dId "CANCELADA").Status -eq 200)
+  Check "la mesa quedo libre" ((Obtener-Mesa $token $M).Data.ocupada -eq $false)
+}
+
+Check "mesa que no existe (99) -> 404" ((Nueva-OrdenMesa $token $pid_ 1 99 $false).Status -eq 404)
+Check "mesa 0 -> 400" ((Nueva-OrdenMesa $token $pid_ 1 0 $false).Status -eq 400)
+Check "cuenta abierta sin mesa -> 400" ((Invoke-Api "POST" "$OrdenesUrl/ordenes" @{ productos = @(@{ producto_id = $pid_; cantidad = 1 }); paga_al_final = $true } $token $null).Status -eq 400)
+Check "agregar productos a una orden que no existe -> 404" ((Agregar-Productos $token 99999999 $pid_ 1).Status -eq 404)
+Check "GET /ordenes?estado=PENDIENTE,LISTA -> 200" ((Invoke-Api "GET" "$OrdenesUrl/ordenes?estado=PENDIENTE,LISTA" $null $token $null).Status -eq 200)
+Check "GET /ordenes?estado=INVENTADO -> 400" ((Invoke-Api "GET" "$OrdenesUrl/ordenes?estado=INVENTADO" $null $token $null).Status -eq 400)
+Check "GET /mesas/999 -> 404" ((Obtener-Mesa $token 999).Status -eq 404)
+
+Titulo "11. Coherencia de TODOS los datos (ordenes vs facturas)"
 $ordenes = @((Invoke-Api "GET" "$OrdenesUrl/ordenes" $null $token $null).Data)
 $facturas = @((Invoke-Api "GET" "$FacturacionUrl/facturas" $null $token $null).Data)
 Write-Host "  Resumen de ordenes por estado:"
@@ -245,8 +358,12 @@ foreach ($fa in $facturas) {
 Check "no hay ordenes PAGADA sin factura" ($pagadasSinFactura.Count -eq 0) ("ids: " + (($pagadasSinFactura | ForEach-Object { $_.id }) -join ","))
 Check "no hay facturas de ordenes que no esten PAGADA" ($facturasSinPago.Count -eq 0) ("ids de orden: " + (($facturasSinPago | ForEach-Object { $_.orden_id }) -join ","))
 Check "en todas las facturas la suma de pagos = total" ($malSuma.Count -eq 0) ("facturas: " + (($malSuma | ForEach-Object { $_.codigo }) -join ","))
-$entregadasSinPago = @($ordenes | Where-Object { ($_.estado -eq "ENTREGADA") -and ($_.estado_pago -ne "PAGADA") })
-Check "no hay ordenes ENTREGADA sin pagar" ($entregadasSinPago.Count -eq 0) ("ids: " + (($entregadasSinPago | ForEach-Object { $_.id }) -join ","))
+# Una cuenta abierta (paga_al_final) si puede estar entregada y por cobrar; las demas no
+$entregadasSinPago = @($ordenes | Where-Object { ($_.estado -eq "ENTREGADA") -and ($_.estado_pago -ne "PAGADA") -and (-not [int]$_.paga_al_final) })
+Check "no hay ordenes ENTREGADA sin pagar (salvo cuentas abiertas)" ($entregadasSinPago.Count -eq 0) ("ids: " + (($entregadasSinPago | ForEach-Object { $_.id }) -join ","))
+$abiertas = @($ordenes | Where-Object { $_.mesa -and ($_.estado -ne "CANCELADA") -and (-not (($_.estado -eq "ENTREGADA") -and ($_.estado_pago -eq "PAGADA"))) })
+$mesasDobles = @($abiertas | Group-Object mesa | Where-Object { $_.Count -gt 1 })
+Check "ninguna mesa tiene dos ordenes abiertas" ($mesasDobles.Count -eq 0) ("mesas: " + (($mesasDobles | ForEach-Object { $_.Name }) -join ","))
 
 # ---------------------------------------------------------------------------
 Titulo "RESULTADO"

@@ -101,6 +101,7 @@ router.post("/facturas", idempotencyMiddleware, async (req, res) => {
 
     const response = await axios.get(
       `${process.env.ORDENES_URL}/ordenes/${orden_id}`,
+      { headers: { Authorization: req.headers.authorization } },
     );
 
     const orden = response.data;

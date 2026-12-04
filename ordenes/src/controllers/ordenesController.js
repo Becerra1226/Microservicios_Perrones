@@ -75,6 +75,7 @@ router.post("/ordenes", async (req, res) => {
 
       const response = await axios.get(
         `${process.env.PRODUCTOS_URL}/productos/${producto_id}`,
+        { headers: { Authorization: req.headers.authorization } },
       );
 
       const producto = response.data;

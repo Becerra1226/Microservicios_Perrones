@@ -28,6 +28,7 @@ services:
       DB_NAME: perrones
       PORT: 3001
       TZ: America/Bogota
+      JWT_SECRET: ${JWT_SECRET:?Falta JWT_SECRET, copia .env.example a .env y completa el valor}
     depends_on:
       - mysql-server # <-- Añadido
 
@@ -45,6 +46,8 @@ services:
       DB_NAME: usuarios
       PORT: 3003
       TZ: America/Bogota
+      JWT_SECRET: ${JWT_SECRET:?Falta JWT_SECRET, copia .env.example a .env y completa el valor}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-12h}
     depends_on:
       - mysql-server # <-- Añadido
 
@@ -62,6 +65,7 @@ services:
       DB_NAME: ordenes
       PORT: 3002
       TZ: America/Bogota
+      JWT_SECRET: ${JWT_SECRET:?Falta JWT_SECRET, copia .env.example a .env y completa el valor}
       PRODUCTOS_URL: http://productos:3001
     depends_on:
       - mysql-server # <-- Añadido
@@ -81,6 +85,7 @@ services:
       DB_NAME: facturacion
       PORT: 3004
       TZ: America/Bogota
+      JWT_SECRET: ${JWT_SECRET:?Falta JWT_SECRET, copia .env.example a .env y completa el valor}
       ORDENES_URL: http://ordenes:3002
     depends_on:
       - mysql-server # <-- Añadido

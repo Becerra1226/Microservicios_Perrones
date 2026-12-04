@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const bcrypt = require('bcrypt');
+const { firmar } = require('../utils/jwt');
 const usuariosModel = require('../models/usuariosModel');
 
 // Reglas de validación compartidas por POST y PATCH (una sola fuente de verdad)
@@ -255,8 +256,16 @@ router.post('/usuarios/login', async (req, res) => {
         // 4. Por seguridad, eliminamos la contraseña del objeto antes de enviarlo al frontend
         delete usuario.password;
 
-        // 5. Retornamos los datos del usuario logueado
-        res.status(200).json(usuario);
+        // 5. Generamos el token que el frontend enviará en cada petición
+        const token = firmar({
+            sub: usuario.id,
+            nombre: usuario.nombre,
+            correo: usuario.correo,
+            rol: usuario.rol
+        });
+
+        // 6. Retornamos los datos del usuario logueado junto con el token
+        res.status(200).json({ ...usuario, token });
 
     } catch (error) {
         console.error(error);

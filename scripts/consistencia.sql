@@ -1,0 +1,56 @@
+-- Revision de coherencia entre ordenes y facturacion (solo LEE, no modifica nada).
+-- Las dos bases viven en el mismo MySQL, por eso se pueden cruzar.
+--
+-- Como ejecutarlo (desde la carpeta del proyecto, en PowerShell):
+--   docker cp scripts\consistencia.sql perrones_db:/tmp/consistencia.sql
+--   docker exec perrones_db sh -c "mysql -uroot -t < /tmp/consistencia.sql"
+--
+-- Lo ideal es que TODAS las consultas devuelvan 0 filas (la ultima es solo informativa).
+SET NAMES utf8mb4;
+
+SELECT '1. Ordenes PAGADA sin factura (el caso [CRITICO] de los logs)' AS revision;
+SELECT o.id, o.codigo, o.estado, o.estado_pago, o.total
+FROM ordenes.ordenes o
+LEFT JOIN facturacion.facturas f ON f.orden_id = o.id
+WHERE o.estado_pago = 'PAGADA' AND f.id IS NULL;
+
+SELECT '2. Facturas cuya orden no existe o no esta PAGADA' AS revision;
+SELECT f.id, f.codigo, f.orden_id, o.estado, o.estado_pago
+FROM facturacion.facturas f
+LEFT JOIN ordenes.ordenes o ON o.id = f.orden_id
+WHERE o.id IS NULL OR o.estado_pago <> 'PAGADA';
+
+SELECT '3. Facturas cuyos pagos no suman el total' AS revision;
+SELECT f.id, f.codigo, f.total, COALESCE(SUM(p.valor), 0) AS suma_pagos
+FROM facturacion.facturas f
+LEFT JOIN facturacion.pagos p ON p.factura_id = f.id
+GROUP BY f.id, f.codigo, f.total
+HAVING f.total <> COALESCE(SUM(p.valor), 0);
+
+SELECT '4. Facturas donde total <> subtotal + propina' AS revision;
+SELECT id, codigo, subtotal, propina, total
+FROM facturacion.facturas
+WHERE total <> subtotal + COALESCE(propina, 0);
+
+SELECT '5. Ordenes ENTREGADA que no estan pagadas' AS revision;
+SELECT id, codigo, estado, estado_pago
+FROM ordenes.ordenes
+WHERE estado = 'ENTREGADA' AND estado_pago <> 'PAGADA';
+
+SELECT '6. Ordenes CANCELADA que figuran como pagadas' AS revision;
+SELECT id, codigo, estado, estado_pago
+FROM ordenes.ordenes
+WHERE estado = 'CANCELADA' AND estado_pago = 'PAGADA';
+
+SELECT '7. Codigos temporales o claves de idempotencia sin respuesta (restos de un fallo)' AS revision;
+SELECT 'factura' AS tipo, id, codigo AS dato FROM facturacion.facturas WHERE codigo NOT LIKE 'FAC-%'
+UNION ALL
+SELECT 'orden', id, codigo FROM ordenes.ordenes WHERE codigo NOT LIKE 'ORD-%'
+UNION ALL
+SELECT 'clave', id, idempotency_key FROM facturacion.idempotency_keys WHERE response = '{}';
+
+SELECT '8. (informativo) Ordenes por estado' AS revision;
+SELECT estado, estado_pago, COUNT(*) AS cantidad
+FROM ordenes.ordenes
+GROUP BY estado, estado_pago
+ORDER BY estado, estado_pago;

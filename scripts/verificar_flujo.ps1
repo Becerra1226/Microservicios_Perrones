@@ -1,0 +1,285 @@
+<#
+  Verifica el flujo ordenes + facturacion contra los contenedores REALES.
+
+  Uso (desde la carpeta del proyecto, con los contenedores arriba):
+      powershell -ExecutionPolicy Bypass -File .\scripts\verificar_flujo.ps1
+
+  Opciones:
+      -Correo      usuario con el que inicia sesion (por defecto admin@perrones.local)
+      -Password    contrasena (si no la pasas, te la pide)
+      -Limpiar     al terminar borra de la base de datos lo que creo la prueba
+
+  IMPORTANTE: crea ordenes y facturas de PRUEBA en tu base de datos real.
+  Al final imprime (y guarda en scripts\limpiar_pruebas.sql) el SQL para borrarlas.
+#>
+param(
+  [string]$Correo = "admin@perrones.local",
+  [string]$Password = "",
+  [string]$UsuariosUrl = "http://localhost:3003",
+  [string]$ProductosUrl = "http://localhost:3001",
+  [string]$OrdenesUrl = "http://localhost:3002",
+  [string]$FacturacionUrl = "http://localhost:3004",
+  [string]$ContenedorDb = "perrones_db",
+  [switch]$Limpiar
+)
+
+$ErrorActionPreference = "Stop"
+$script:pasan = 0
+$script:fallan = 0
+$script:ordenesCreadas = @()
+$script:facturasCreadas = @()
+$script:clavesUsadas = @()
+
+function Check($nombre, $condicion, $detalle) {
+  if ($condicion) {
+    $script:pasan++
+    Write-Host ("  [OK]    " + $nombre) -ForegroundColor Green
+  } else {
+    $script:fallan++
+    Write-Host ("  [FALLA] " + $nombre) -ForegroundColor Red
+    if ($detalle) { Write-Host ("          " + $detalle) -ForegroundColor Yellow }
+  }
+}
+
+function Titulo($texto) { Write-Host ""; Write-Host $texto -ForegroundColor Cyan }
+
+# Llama a la API y devuelve @{ Status; Data; Text } sin lanzar error en 4xx/5xx
+function Invoke-Api($Method, $Url, $Body, $Token, $Key) {
+  $headers = @{}
+  if ($Token) { $headers["Authorization"] = "Bearer $Token" }
+  if ($Key) { $headers["Idempotency-Key"] = $Key }
+  $params = @{ Method = $Method; Uri = $Url; Headers = $headers; UseBasicParsing = $true }
+  if ($null -ne $Body) {
+    $json = ConvertTo-Json -InputObject $Body -Depth 6 -Compress
+    $params["Body"] = [System.Text.Encoding]::UTF8.GetBytes($json)
+    $params["ContentType"] = "application/json; charset=utf-8"
+  }
+  $status = 0
+  $text = ""
+  try {
+    $r = Invoke-WebRequest @params
+    $status = [int]$r.StatusCode
+    $text = $r.Content
+  } catch {
+    $resp = $_.Exception.Response
+    if ($null -eq $resp) {
+      return @{ Status = 0; Data = $null; Text = $_.Exception.Message }
+    }
+    $status = [int]$resp.StatusCode
+    $text = $_.ErrorDetails.Message
+    if (-not $text) {
+      try {
+        $sr = New-Object System.IO.StreamReader($resp.GetResponseStream())
+        $text = $sr.ReadToEnd()
+      } catch { $text = "" }
+    }
+  }
+  $data = $null
+  if ($text) { try { $data = $text | ConvertFrom-Json } catch { $data = $null } }
+  return @{ Status = $status; Data = $data; Text = $text }
+}
+
+function Nueva-Orden($token, $productoId, $cantidad) {
+  $r = Invoke-Api "POST" "$OrdenesUrl/ordenes" @{ productos = @(@{ producto_id = $productoId; cantidad = $cantidad }) } $token $null
+  if ($r.Status -eq 201) { $script:ordenesCreadas += [int64]$r.Data.orden_id }
+  return $r
+}
+
+function Facturar($token, $ordenId, $pagos, $propina, $key) {
+  if (-not $key) { $key = [guid]::NewGuid().ToString() }
+  $script:clavesUsadas += $key
+  $body = @{ orden_id = $ordenId; propina = $propina; pagos = @($pagos) }
+  $r = Invoke-Api "POST" "$FacturacionUrl/facturas" $body $token $key
+  if (($r.Status -eq 201) -and $r.Data.factura_id) { $script:facturasCreadas += [int64]$r.Data.factura_id }
+  return $r
+}
+
+function Obtener-Orden($token, $id) { return (Invoke-Api "GET" "$OrdenesUrl/ordenes/$id" $null $token $null) }
+
+# Lanza N peticiones de factura AL MISMO TIEMPO (procesos separados que esperan una hora de arranque comun)
+function Facturar-Simultaneo($token, $ordenId, $valor, $cantidad, $mismaClave) {
+  $claveComun = [guid]::NewGuid().ToString()
+  $script:clavesUsadas += $claveComun
+  $inicio = [DateTime]::UtcNow.AddSeconds(12 + $cantidad).Ticks
+  $cuerpo = ConvertTo-Json -InputObject @{ orden_id = $ordenId; propina = 0; pagos = @(@{ metodo_pago = "EFECTIVO"; valor = $valor }) } -Depth 6 -Compress
+  $jobs = @()
+  for ($i = 0; $i -lt $cantidad; $i++) {
+    if ($mismaClave) { $k = $claveComun } else { $k = [guid]::NewGuid().ToString(); $script:clavesUsadas += $k }
+    $jobs += Start-Job -ArgumentList $FacturacionUrl, $token, $cuerpo, $k, $inicio -ScriptBlock {
+      param($url, $tok, $body, $key, $ticks)
+      while ([DateTime]::UtcNow.Ticks -lt $ticks) { Start-Sleep -Milliseconds 2 }
+      try {
+        $r = Invoke-WebRequest -Uri "$url/facturas" -Method Post -Body $body -ContentType "application/json" -UseBasicParsing -Headers @{ Authorization = "Bearer $tok"; "Idempotency-Key" = $key }
+        [int]$r.StatusCode
+      } catch {
+        if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { 0 }
+      }
+    }
+  }
+  $codigos = @($jobs | Wait-Job | Receive-Job)
+  $jobs | Remove-Job -Force
+  return $codigos
+}
+
+# ---------------------------------------------------------------------------
+Titulo "0. Inicio de sesion y datos base"
+if (-not $Password) {
+  $seguro = Read-Host "Contrasena de $Correo" -AsSecureString
+  $Password = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($seguro))
+}
+
+$login = Invoke-Api "POST" "$UsuariosUrl/usuarios/login" @{ correo = $Correo; password = $Password } $null $null
+Check "login correcto y devuelve token" (($login.Status -eq 200) -and $login.Data.token) ("estado " + $login.Status + " " + $login.Text)
+if (-not (($login.Status -eq 200) -and $login.Data.token)) { Write-Host "No se puede continuar sin sesion." -ForegroundColor Red; exit 1 }
+$token = $login.Data.token
+
+$prods = Invoke-Api "GET" "$ProductosUrl/productos" $null $token $null
+$producto = @($prods.Data) | Where-Object { $_.precio -and ([decimal]$_.precio -gt 0) -and (([decimal]$_.precio % 1) -eq 0) } | Select-Object -First 1
+Check "hay un producto con precio entero para probar" ($null -ne $producto) "GET /productos devolvio estado $($prods.Status)"
+if ($null -eq $producto) { exit 1 }
+$pid_ = [int]$producto.id
+Write-Host ("  Producto de prueba: " + $producto.nombre + " (id " + $pid_ + ", precio " + $producto.precio + ")")
+
+Titulo "1. Seguridad: sin token no se entra"
+Check "GET /ordenes sin token -> 401" ((Invoke-Api "GET" "$OrdenesUrl/ordenes" $null $null $null).Status -eq 401)
+Check "GET /facturas sin token -> 401" ((Invoke-Api "GET" "$FacturacionUrl/facturas" $null $null $null).Status -eq 401)
+
+Titulo "2. Crear orden"
+$o = Nueva-Orden $token $pid_ 2
+Check "POST /ordenes -> 201" ($o.Status -eq 201) ("estado " + $o.Status + " " + $o.Text)
+Check "nace PENDIENTE / PENDIENTE" (($o.Data.estado -eq "PENDIENTE") -and ($o.Data.estado_pago -eq "PENDIENTE"))
+Check "codigo con formato ORD-000000" ($o.Data.codigo -match '^ORD-\d{6,}$') $o.Data.codigo
+$ordenId = [int64]$o.Data.orden_id
+$subtotal = [int64]$o.Data.subtotal
+$det = Obtener-Orden $token $ordenId
+Check "GET /ordenes/:id trae su detalle (1 linea)" (@($det.Data.detalle).Count -eq 1)
+Check "cantidad 0 -> 400" ((Invoke-Api "POST" "$OrdenesUrl/ordenes" @{ productos = @(@{ producto_id = $pid_; cantidad = 0 }) } $token $null).Status -eq 400)
+Check "producto inexistente -> 404" ((Invoke-Api "POST" "$OrdenesUrl/ordenes" @{ productos = @(@{ producto_id = 999999; cantidad = 1 }) } $token $null).Status -eq 404)
+
+Titulo "3. Reglas de estado (orden sin pagar)"
+Check "entregar sin pagar -> 409" ((Invoke-Api "PATCH" "$OrdenesUrl/ordenes/$ordenId/estado" @{ estado = "ENTREGADA" } $token $null).Status -eq 409)
+Check "estado inventado -> 400" ((Invoke-Api "PATCH" "$OrdenesUrl/ordenes/$ordenId/estado" @{ estado = "PAGADA" } $token $null).Status -eq 400)
+
+Titulo "4. Validaciones de factura (no deben dejar rastro)"
+$ef = { param($v) @(@{ metodo_pago = "EFECTIVO"; valor = $v }) }
+Check "suma de pagos incorrecta -> 400" ((Facturar $token $ordenId (& $ef ($subtotal - 1)) 0 $null).Status -eq 400)
+Check "pago con decimales -> 400" ((Facturar $token $ordenId (& $ef ($subtotal + 0.5)) 0 $null).Status -eq 400)
+Check "propina con decimales -> 400" ((Facturar $token $ordenId (& $ef $subtotal) 0.5 $null).Status -eq 400)
+Check "metodo de pago invalido -> 400" ((Facturar $token $ordenId @(@{ metodo_pago = "BITCOIN"; valor = $subtotal }) 0 $null).Status -eq 400)
+Check "sin Idempotency-Key -> 400" ((Invoke-Api "POST" "$FacturacionUrl/facturas" @{ orden_id = $ordenId; pagos = (& $ef $subtotal) } $token $null).Status -eq 400)
+Check "orden inexistente -> 404" ((Facturar $token 99999999 (& $ef $subtotal) 0 $null).Status -eq 404)
+$ordSigue = Obtener-Orden $token $ordenId
+Check "la orden sigue PENDIENTE de pago tras los rechazos" ($ordSigue.Data.estado_pago -eq "PENDIENTE")
+
+Titulo "5. Facturar bien (propina 10% y pago mixto efectivo + tarjeta)"
+$propina = [int64][math]::Round($subtotal * 0.1)
+$total = $subtotal + $propina
+$mitad = [int64][math]::Floor($total / 2)
+$pagosOk = @(@{ metodo_pago = "EFECTIVO"; valor = $mitad }, @{ metodo_pago = "TARJETA"; valor = ($total - $mitad) })
+$keyOk = [guid]::NewGuid().ToString()
+$f = Facturar $token $ordenId $pagosOk $propina $keyOk
+Check "POST /facturas -> 201" ($f.Status -eq 201) ("estado " + $f.Status + " " + $f.Text)
+Check "codigo con formato FAC-000000" ($f.Data.codigo -match '^FAC-\d{6,}$') $f.Data.codigo
+Check "total = subtotal + propina" ([int64]$f.Data.total -eq $total) ("esperado $total, recibido " + $f.Data.total)
+$ordPagada = Obtener-Orden $token $ordenId
+Check "la orden quedo PAGADA y sigue PENDIENTE de servicio" (($ordPagada.Data.estado_pago -eq "PAGADA") -and ($ordPagada.Data.estado -eq "PENDIENTE")) ("estado=" + $ordPagada.Data.estado + " pago=" + $ordPagada.Data.estado_pago)
+$fDet = Invoke-Api "GET" "$FacturacionUrl/facturas/$($f.Data.factura_id)" $null $token $null
+Check "la factura guardada tiene sus 2 pagos" (@($fDet.Data.pagos).Count -eq 2)
+
+Titulo "6. Reintentos y duplicados"
+$f2 = Facturar $token $ordenId $pagosOk $propina $keyOk
+Check "misma clave -> 200 y MISMA factura (no duplica)" (($f2.Status -eq 200) -and ($f2.Data.factura_id -eq $f.Data.factura_id)) ("estado " + $f2.Status)
+$f3 = Facturar $token $ordenId $pagosOk $propina $null
+Check "misma orden con otra clave -> 409" ($f3.Status -eq 409) ("estado " + $f3.Status + " " + $f3.Text)
+
+Titulo "7. Despues de pagar"
+Check "cancelar una orden pagada -> 409" ((Invoke-Api "PATCH" "$OrdenesUrl/ordenes/$ordenId/estado" @{ estado = "CANCELADA" } $token $null).Status -eq 409)
+Check "entregar la orden pagada -> 200" ((Invoke-Api "PATCH" "$OrdenesUrl/ordenes/$ordenId/estado" @{ estado = "ENTREGADA" } $token $null).Status -eq 200)
+Check "ENTREGADA es final: volver a entregar -> 409" ((Invoke-Api "PATCH" "$OrdenesUrl/ordenes/$ordenId/estado" @{ estado = "ENTREGADA" } $token $null).Status -eq 409)
+
+Titulo "8. Orden cancelada no se factura"
+$oc = Nueva-Orden $token $pid_ 1
+$ocId = [int64]$oc.Data.orden_id
+Check "cancelar orden pendiente -> 200" ((Invoke-Api "PATCH" "$OrdenesUrl/ordenes/$ocId/estado" @{ estado = "CANCELADA" } $token $null).Status -eq 200)
+$fc = Facturar $token $ocId (& $ef ([int64]$oc.Data.subtotal)) 0 $null
+Check "facturar orden cancelada -> 409" ($fc.Status -eq 409) ("estado " + $fc.Status + " " + $fc.Text)
+
+Titulo "9. Peticiones simultaneas (tarda unos 30 segundos)"
+$os = Nueva-Orden $token $pid_ 1
+$osId = [int64]$os.Data.orden_id
+$cods = Facturar-Simultaneo $token $osId ([int64]$os.Data.subtotal) 5 $false
+$n201 = @($cods | Where-Object { $_ -eq 201 }).Count
+$n409 = @($cods | Where-Object { $_ -eq 409 }).Count
+Check "5 facturas a la vez de la misma orden: 1 gana (201) y 4 reciben 409" (($n201 -eq 1) -and ($n409 -eq 4)) ("codigos: " + ($cods -join ","))
+$todas = @((Invoke-Api "GET" "$FacturacionUrl/facturas" $null $token $null).Data)
+$deEsa = @($todas | Where-Object { [int64]$_.orden_id -eq $osId })
+Check "esa orden quedo con UNA sola factura" ($deEsa.Count -eq 1) ("facturas: " + $deEsa.Count)
+foreach ($x in $deEsa) { if ($script:facturasCreadas -notcontains [int64]$x.id) { $script:facturasCreadas += [int64]$x.id } }
+
+$os2 = Nueva-Orden $token $pid_ 1
+$os2Id = [int64]$os2.Data.orden_id
+$cods2 = Facturar-Simultaneo $token $os2Id ([int64]$os2.Data.subtotal) 5 $true
+$a201 = @($cods2 | Where-Object { $_ -eq 201 }).Count
+$a200 = @($cods2 | Where-Object { $_ -eq 200 }).Count
+Check "5 peticiones a la vez con la MISMA clave: 1 crea (201) y el resto repite (200)" (($a201 -eq 1) -and (($a201 + $a200) -eq 5)) ("codigos: " + ($cods2 -join ","))
+$todas = @((Invoke-Api "GET" "$FacturacionUrl/facturas" $null $token $null).Data)
+$deEsa2 = @($todas | Where-Object { [int64]$_.orden_id -eq $os2Id })
+Check "y tambien quedo UNA sola factura" ($deEsa2.Count -eq 1) ("facturas: " + $deEsa2.Count)
+foreach ($x in $deEsa2) { if ($script:facturasCreadas -notcontains [int64]$x.id) { $script:facturasCreadas += [int64]$x.id } }
+
+Titulo "10. Coherencia de TODOS los datos (ordenes vs facturas)"
+$ordenes = @((Invoke-Api "GET" "$OrdenesUrl/ordenes" $null $token $null).Data)
+$facturas = @((Invoke-Api "GET" "$FacturacionUrl/facturas" $null $token $null).Data)
+Write-Host "  Resumen de ordenes por estado:"
+$ordenes | Group-Object estado, estado_pago | Sort-Object Name | ForEach-Object { Write-Host ("    " + $_.Name + "  ->  " + $_.Count) }
+$idsFacturados = @($facturas | ForEach-Object { [int64]$_.orden_id })
+$pagadasSinFactura = @($ordenes | Where-Object { ($_.estado_pago -eq "PAGADA") -and ($idsFacturados -notcontains [int64]$_.id) })
+$idsPagados = @($ordenes | Where-Object { $_.estado_pago -eq "PAGADA" } | ForEach-Object { [int64]$_.id })
+$facturasSinPago = @($facturas | Where-Object { $idsPagados -notcontains [int64]$_.orden_id })
+$malSuma = @()
+foreach ($fa in $facturas) {
+  $suma = [decimal]0
+  foreach ($pg in @($fa.pagos)) { $suma += [decimal]$pg.valor }
+  if ([decimal]$fa.total -ne $suma) { $malSuma += $fa }
+}
+Check "no hay ordenes PAGADA sin factura" ($pagadasSinFactura.Count -eq 0) ("ids: " + (($pagadasSinFactura | ForEach-Object { $_.id }) -join ","))
+Check "no hay facturas de ordenes que no esten PAGADA" ($facturasSinPago.Count -eq 0) ("ids de orden: " + (($facturasSinPago | ForEach-Object { $_.orden_id }) -join ","))
+Check "en todas las facturas la suma de pagos = total" ($malSuma.Count -eq 0) ("facturas: " + (($malSuma | ForEach-Object { $_.codigo }) -join ","))
+$entregadasSinPago = @($ordenes | Where-Object { ($_.estado -eq "ENTREGADA") -and ($_.estado_pago -ne "PAGADA") })
+Check "no hay ordenes ENTREGADA sin pagar" ($entregadasSinPago.Count -eq 0) ("ids: " + (($entregadasSinPago | ForEach-Object { $_.id }) -join ","))
+
+# ---------------------------------------------------------------------------
+Titulo "RESULTADO"
+Write-Host ("  Pasan: " + $script:pasan + "   Fallan: " + $script:fallan)
+if ($script:fallan -eq 0) { Write-Host "  Todo correcto." -ForegroundColor Green } else { Write-Host "  Hay fallos: copia la salida completa y pasamela." -ForegroundColor Red }
+
+# SQL para borrar lo que creo la prueba
+$idsO = ($script:ordenesCreadas | Sort-Object -Unique) -join ","
+$idsF = ($script:facturasCreadas | Sort-Object -Unique) -join ","
+$keys = (($script:clavesUsadas | Sort-Object -Unique) | ForEach-Object { "'" + $_ + "'" }) -join ","
+$sql = @()
+$sql += "SET NAMES utf8mb4;"
+if ($idsF) { $sql += "DELETE FROM facturacion.pagos WHERE factura_id IN ($idsF);" }
+if ($idsF) { $sql += "DELETE FROM facturacion.facturas WHERE id IN ($idsF);" }
+if ($idsO) { $sql += "DELETE FROM facturacion.facturas WHERE orden_id IN ($idsO);" }
+if ($keys) { $sql += "DELETE FROM facturacion.idempotency_keys WHERE idempotency_key IN ($keys);" }
+if ($idsO) { $sql += "DELETE FROM ordenes.detalle_orden WHERE orden_id IN ($idsO);" }
+if ($idsO) { $sql += "DELETE FROM ordenes.ordenes WHERE id IN ($idsO);" }
+$rutaSql = Join-Path $PSScriptRoot "limpiar_pruebas.sql"
+[System.IO.File]::WriteAllLines($rutaSql, $sql, (New-Object System.Text.UTF8Encoding($false)))
+Write-Host ""
+Write-Host ("  La prueba creo " + $script:ordenesCreadas.Count + " ordenes y " + $script:facturasCreadas.Count + " facturas de prueba (ids de orden: " + $idsO + ").")
+Write-Host ("  SQL para borrarlas guardado en: " + $rutaSql)
+
+if ($Limpiar) {
+  Write-Host "  Borrando los datos de prueba..." -ForegroundColor Cyan
+  docker cp $rutaSql "${ContenedorDb}:/tmp/limpiar_pruebas.sql"
+  docker exec $ContenedorDb sh -c "mysql -uroot < /tmp/limpiar_pruebas.sql"
+  if ($LASTEXITCODE -eq 0) { Write-Host "  Datos de prueba borrados." -ForegroundColor Green } else { Write-Host "  No se pudo borrar, usa los comandos de abajo." -ForegroundColor Red }
+} else {
+  Write-Host "  Para borrarlas ahora mismo:"
+  Write-Host ("    docker cp scripts\limpiar_pruebas.sql ${ContenedorDb}:/tmp/limpiar_pruebas.sql")
+  Write-Host ("    docker exec $ContenedorDb sh -c ""mysql -uroot < /tmp/limpiar_pruebas.sql""")
+  Write-Host "  (o vuelve a correr el script con -Limpiar)"
+}
+if ($script:fallan -gt 0) { exit 1 }

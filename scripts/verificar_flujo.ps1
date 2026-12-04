@@ -685,7 +685,182 @@ if ($tuId -gt 0) {
   Check "eliminar el cajero de prueba de turnos -> 200" ((Invoke-Api "DELETE" "$UsuariosUrl/usuarios/$tuId" $null $token $null).Status -eq 200)
 }
 
-Titulo "13. Coherencia de TODOS los datos (ordenes vs facturas)"
+Titulo "13. Anulaciones, cambios de metodo de pago y devoluciones"
+$correoAn = "cajero.prueba.anulaciones@perrones.local"
+$passAn = "Cajero123!"
+$anId = 0
+$ua = Invoke-Api "POST" "$UsuariosUrl/usuarios" @{ nombre = "Prueba"; apellido = "Anulaciones"; correo = $correoAn; telefono = "3000000003"; password = $passAn; rol = "CAJERO" } $token $null
+if ($ua.Status -eq 201) {
+  $anId = [int]$ua.Data.insertId
+} else {
+  $previoA = @((Invoke-Api "GET" "$UsuariosUrl/usuarios" $null $token $null).Data) | Where-Object { $_.correo -eq $correoAn } | Select-Object -First 1
+  if ($previoA) { $anId = [int]$previoA.id }
+}
+Check "crear cajero de prueba para anulaciones -> 201" ($ua.Status -eq 201) ("estado " + $ua.Status + " " + $ua.Text)
+$la = Invoke-Api "POST" "$UsuariosUrl/usuarios/login" @{ correo = $correoAn; password = $passAn } $null $null
+Check "el cajero de anulaciones inicia sesion" (($la.Status -eq 200) -and $la.Data.token) ("estado " + $la.Status + " " + $la.Text)
+if (($la.Status -eq 200) -and $la.Data.token) {
+  $ta2 = $la.Data.token
+  $precio = [int64]$producto.precio
+  $base = 10000
+
+  # Una solicitud necesita turno abierto (queda dentro de su cierre)
+  Check "sin token no se ven solicitudes -> 401" ((Invoke-Api "GET" "$FacturacionUrl/solicitudes" $null $null $null).Status -eq 401)
+  $abA = Invoke-Api "POST" "$TurnosUrl/turnos/abrir" @{ base_efectivo = $base; nota = "prueba de anulaciones (verificar_flujo)" } $ta2 $null
+  Check "el cajero abre su turno -> 201" ($abA.Status -eq 201) ("estado " + $abA.Status + " " + $abA.Text)
+  if ($abA.Status -eq 201) {
+    $turnoAn = [int64]$abA.Data.turno.id
+    $script:turnosCreados += $turnoAn
+
+    # Cuatro ventas: A (efectivo) se anula, B (tarjeta, 2 unidades) devuelve una, C (efectivo) cambia a transferencia, D (efectivo) se rechaza
+    $oa = Nueva-Orden $ta2 $pid_ 1;  $fa = Facturar $ta2 ([int64]$oa.Data.orden_id) @(@{ metodo_pago = "EFECTIVO"; valor = $precio }) 0 $null
+    $ob = Nueva-Orden $ta2 $pid_ 2;  $fb = Facturar $ta2 ([int64]$ob.Data.orden_id) @(@{ metodo_pago = "TARJETA"; valor = (2 * $precio) }) 0 $null
+    $oc = Nueva-Orden $ta2 $pid_ 1;  $fc = Facturar $ta2 ([int64]$oc.Data.orden_id) @(@{ metodo_pago = "EFECTIVO"; valor = $precio }) 0 $null
+    $od = Nueva-Orden $ta2 $pid_ 1;  $fd = Facturar $ta2 ([int64]$od.Data.orden_id) @(@{ metodo_pago = "EFECTIVO"; valor = $precio }) 0 $null
+    Check "se cobraron las 4 ventas de prueba" (($fa.Status -eq 201) -and ($fb.Status -eq 201) -and ($fc.Status -eq 201) -and ($fd.Status -eq 201)) ("estados " + $fa.Status + "," + $fb.Status + "," + $fc.Status + "," + $fd.Status)
+    if (($fa.Status -eq 201) -and ($fb.Status -eq 201) -and ($fc.Status -eq 201) -and ($fd.Status -eq 201)) {
+      $facA = [int64]$fa.Data.factura_id; $facB = [int64]$fb.Data.factura_id; $facC = [int64]$fc.Data.factura_id; $facD = [int64]$fd.Data.factura_id
+      $ordA = [int64]$oa.Data.orden_id
+      $c0 = Invoke-Api "GET" "$TurnosUrl/turnos/actual/cuadre" $null $ta2 $null
+      Check "cuadre inicial: base + 3 ventas en efectivo" ([int64]$c0.Data.esperado_con_base -eq ($base + 3 * $precio)) ("esperado " + $c0.Data.esperado_con_base)
+
+      # --- validaciones al pedir ---
+      $url = "$FacturacionUrl/solicitudes"
+      Check "pedir sin motivo -> 400" ((Invoke-Api "POST" $url @{ factura_id = $facA; tipo = "ANULACION"; motivo = "" } $ta2 $null).Status -eq 400)
+      Check "pedir con un tipo inventado -> 400" ((Invoke-Api "POST" $url @{ factura_id = $facA; tipo = "REGALO"; motivo = "motivo de prueba" } $ta2 $null).Status -eq 400)
+      Check "pedir sobre una factura que no existe -> 404" ((Invoke-Api "POST" $url @{ factura_id = 999999999; tipo = "ANULACION"; motivo = "motivo de prueba" } $ta2 $null).Status -eq 404)
+      Check "cambio de metodo con pagos que no suman -> 400" ((Invoke-Api "POST" $url @{ factura_id = $facC; tipo = "CAMBIO_METODO"; motivo = "motivo de prueba"; pagos = @(@{ metodo_pago = "TRANSFERENCIA"; valor = ($precio + 1) }) } $ta2 $null).Status -eq 400)
+      Check "cambio de metodo igual al actual -> 400" ((Invoke-Api "POST" $url @{ factura_id = $facC; tipo = "CAMBIO_METODO"; motivo = "motivo de prueba"; pagos = @(@{ metodo_pago = "EFECTIVO"; valor = $precio }) } $ta2 $null).Status -eq 400)
+      Check "devolucion parcial sin productos -> 400" ((Invoke-Api "POST" $url @{ factura_id = $facB; tipo = "DEVOLUCION_PARCIAL"; motivo = "motivo de prueba"; items = @() } $ta2 $null).Status -eq 400)
+      Check "devolver un producto que no es de la venta -> 400" ((Invoke-Api "POST" $url @{ factura_id = $facB; tipo = "DEVOLUCION_PARCIAL"; motivo = "motivo de prueba"; items = @(@{ detalle_id = 999999999; cantidad = 1 }) } $ta2 $null).Status -eq 400)
+      $detB = @((Obtener-Orden $ta2 ([int64]$ob.Data.orden_id)).Data.detalle)[0]
+      Check "devolver mas unidades de las vendidas -> 409" ((Invoke-Api "POST" $url @{ factura_id = $facB; tipo = "DEVOLUCION_PARCIAL"; motivo = "motivo de prueba"; items = @(@{ detalle_id = [int64]$detB.id; cantidad = 3 }) } $ta2 $null).Status -eq 409)
+      Check "las solicitudes rechazadas no dejaron rastro" (@((Invoke-Api "GET" $url $null $token $null).Data | Where-Object { @($facA, $facB, $facC) -contains [int64]$_.factura_id }).Count -eq 0)
+
+      # --- A: anulacion completa ---
+      $sa = Invoke-Api "POST" $url @{ factura_id = $facA; tipo = "ANULACION"; motivo = "Prueba: el cliente se fue sin recibir el pedido" } $ta2 $null
+      Check "pedir la anulacion de A -> 201 y queda PENDIENTE" (($sa.Status -eq 201) -and ($sa.Data.solicitud.estado -eq "PENDIENTE") -and ([int64]$sa.Data.solicitud.valor_maximo -eq $precio)) ("estado " + $sa.Status + " " + $sa.Text)
+      if ($sa.Status -eq 201) {
+        $idSA = [int64]$sa.Data.solicitud.id
+        Check "la solicitud quedo dentro del turno del cajero" ([int64]$sa.Data.solicitud.turno_id -eq $turnoAn)
+        Check "otra solicitud sobre la misma venta estando pendiente -> 409" ((Invoke-Api "POST" $url @{ factura_id = $facA; tipo = "ANULACION"; motivo = "otra vez lo mismo" } $ta2 $null).Status -eq 409)
+        Check "el cajero NO puede aprobar -> 403" ((Invoke-Api "POST" "$url/$idSA/aprobar" @{} $ta2 $null).Status -eq 403)
+        Check "el cajero NO puede rechazar -> 403" ((Invoke-Api "POST" "$url/$idSA/rechazar" @{ nota = "no me gusta" } $ta2 $null).Status -eq 403)
+        Check "no se confirma una devolucion que no esta aprobada -> 409" ((Invoke-Api "POST" "$url/$idSA/devolver" @{} $ta2 $null).Status -eq 409)
+        Check "el cajero ve su solicitud en su lista" (@((Invoke-Api "GET" "$url?estado=PENDIENTE" $null $ta2 $null).Data | Where-Object { [int64]$_.id -eq $idSA }).Count -eq 1)
+        Check "el ADMIN la ve en la lista" (@((Invoke-Api "GET" "$url?estado=PENDIENTE" $null $token $null).Data | Where-Object { [int64]$_.id -eq $idSA }).Count -eq 1)
+        Check "la venta aun cuenta mientras esta pendiente (factura EMITIDA)" ((Invoke-Api "GET" "$FacturacionUrl/facturas/$facA" $null $token $null).Data.estado -eq "EMITIDA")
+        Check "valor a devolver mayor al cobrado -> 400" ((Invoke-Api "POST" "$url/$idSA/aprobar" @{ valor_devolver = ($precio + 1) } $token $null).Status -eq 400)
+        $apA = Invoke-Api "POST" "$url/$idSA/aprobar" @{ nota = "aprobada por la prueba" } $token $null
+        Check "el ADMIN aprueba la anulacion -> 200 y hay dinero por devolver" (($apA.Status -eq 200) -and ($apA.Data.solicitud.estado -eq "APROBADA") -and ([int64]$apA.Data.solicitud.valor_devolver -eq $precio) -and $apA.Data.solicitud.por_devolver) ("estado " + $apA.Status + " " + $apA.Text)
+        Check "la factura A quedo ANULADA" ((Invoke-Api "GET" "$FacturacionUrl/facturas/$facA" $null $token $null).Data.estado -eq "ANULADA")
+        $ordAn = (Obtener-Orden $token $ordA).Data
+        Check "la orden A quedo CANCELADA y sigue PAGADA (no se cobra de nuevo)" (($ordAn.estado -eq "CANCELADA") -and ($ordAn.estado_pago -eq "PAGADA")) ("estado " + $ordAn.estado + " / " + $ordAn.estado_pago)
+        Check "aprobar dos veces -> 409" ((Invoke-Api "POST" "$url/$idSA/aprobar" @{} $token $null).Status -eq 409)
+        Check "pedir otra solicitud sobre una factura anulada -> 409" ((Invoke-Api "POST" $url @{ factura_id = $facA; tipo = "ANULACION"; motivo = "ya estaba anulada" } $ta2 $null).Status -eq 409)
+        Check "la orden anulada no se puede volver a pagar -> 409" ((Facturar $ta2 $ordA @(@{ metodo_pago = "EFECTIVO"; valor = $precio }) 0 $null).Status -eq 409)
+        Check "al anular, el efectivo esperado aun NO baja (falta confirmar la devolucion)" ([int64](Invoke-Api "GET" "$TurnosUrl/turnos/actual/cuadre" $null $ta2 $null).Data.esperado_con_base -eq ($base + 3 * $precio))
+        Check "el cajero ve la devolucion por hacer" (@((Invoke-Api "GET" "$url?por_devolver=1" $null $ta2 $null).Data | Where-Object { [int64]$_.id -eq $idSA }).Count -eq 1)
+        Check "metodo de devolucion inventado -> 400" ((Invoke-Api "POST" "$url/$idSA/devolver" @{ metodo_devolucion = "CHEQUE" } $ta2 $null).Status -eq 400)
+        $dvA = Invoke-Api "POST" "$url/$idSA/devolver" @{ metodo_devolucion = "EFECTIVO" } $ta2 $null
+        Check "el cajero confirma que ya devolvio el dinero -> 200" (($dvA.Status -eq 200) -and $dvA.Data.solicitud.devuelto -and ([int64]$dvA.Data.solicitud.devuelto_turno_id -eq $turnoAn)) ("estado " + $dvA.Status + " " + $dvA.Text)
+        Check "confirmar dos veces -> 409 (no se descuenta dos veces)" ((Invoke-Api "POST" "$url/$idSA/devolver" @{} $ta2 $null).Status -eq 409)
+        $c1 = Invoke-Api "GET" "$TurnosUrl/turnos/actual/cuadre" $null $ta2 $null
+        Check "ahora el efectivo esperado bajo lo devuelto (base + 2 ventas)" ([int64]$c1.Data.esperado_con_base -eq ($base + 2 * $precio)) ("esperado " + $c1.Data.esperado_con_base)
+        Check "el cuadre muestra la devolucion en efectivo" ([int64]$c1.Data.resumen.devoluciones.por_metodo.EFECTIVO.total -eq $precio)
+        Check "las ventas del turno siguen completas (la devolucion no las borra)" (([int64]$c1.Data.resumen.facturas -eq 4) -and ([int64]$c1.Data.resumen.por_metodo.EFECTIVO.total -eq (3 * $precio)))
+        $listaTurno = @((Invoke-Api "GET" "$FacturacionUrl/reportes/turno/$turnoAn" $null $ta2 $null).Data.lista)
+        Check "en la lista de ventas, A aparece ANULADA" ((@($listaTurno | Where-Object { [int64]$_.id -eq $facA })[0]).estado -eq "ANULADA")
+      }
+
+      # --- B: devolucion parcial de una de las 2 unidades, pagada con tarjeta ---
+      $sb = Invoke-Api "POST" $url @{ factura_id = $facB; tipo = "DEVOLUCION_PARCIAL"; motivo = "Prueba: una unidad llego en mal estado"; items = @(@{ detalle_id = [int64]$detB.id; cantidad = 1 }) } $ta2 $null
+      Check "pedir devolver 1 de 2 unidades -> 201 por el valor de una" (($sb.Status -eq 201) -and ([int64]$sb.Data.solicitud.valor_maximo -eq $precio)) ("estado " + $sb.Status + " " + $sb.Text)
+      if ($sb.Status -eq 201) {
+        $idSB = [int64]$sb.Data.solicitud.id
+        $apB = Invoke-Api "POST" "$url/$idSB/aprobar" @{} $token $null
+        Check "el ADMIN aprueba la devolucion parcial -> 200" ($apB.Status -eq 200) ("estado " + $apB.Status + " " + $apB.Text)
+        Check "la factura B sigue EMITIDA (solo se devolvio una parte)" ((Invoke-Api "GET" "$FacturacionUrl/facturas/$facB" $null $token $null).Data.estado -eq "EMITIDA")
+        Check "la orden B no cambia" ((Obtener-Orden $token ([int64]$ob.Data.orden_id)).Data.estado -ne "CANCELADA")
+        $dvB = Invoke-Api "POST" "$url/$idSB/devolver" @{ metodo_devolucion = "TARJETA" } $ta2 $null
+        Check "el cajero confirma la devolucion por tarjeta -> 200" ($dvB.Status -eq 200) ("estado " + $dvB.Status + " " + $dvB.Text)
+        $c2 = Invoke-Api "GET" "$TurnosUrl/turnos/actual/cuadre" $null $ta2 $null
+        Check "la devolucion por tarjeta no mueve el efectivo esperado" ([int64]$c2.Data.esperado_con_base -eq ($base + 2 * $precio))
+        Check "el cuadre muestra lo devuelto por tarjeta (para comparar con el datafono)" ([int64]$c2.Data.resumen.devoluciones.por_metodo.TARJETA.total -eq $precio)
+        Check "devolver otra vez la misma unidad -> 409 (solo quedaba 1)" ((Invoke-Api "POST" $url @{ factura_id = $facB; tipo = "DEVOLUCION_PARCIAL"; motivo = "otra unidad"; items = @(@{ detalle_id = [int64]$detB.id; cantidad = 2 }) } $ta2 $null).Status -eq 409)
+      }
+
+      # --- C: cambio de metodo (la venta esta en un turno ABIERTO: se corrigen las cifras) ---
+      $sc = Invoke-Api "POST" $url @{ factura_id = $facC; tipo = "CAMBIO_METODO"; motivo = "Prueba: el cliente pago por transferencia, no en efectivo"; pagos = @(@{ metodo_pago = "TRANSFERENCIA"; valor = $precio }) } $ta2 $null
+      Check "pedir el cambio de metodo de C -> 201" ($sc.Status -eq 201) ("estado " + $sc.Status + " " + $sc.Text)
+      if ($sc.Status -eq 201) {
+        $idSC = [int64]$sc.Data.solicitud.id
+        Check "un cambio de metodo no devuelve dinero -> 400 si se intenta" ((Invoke-Api "POST" "$url/$idSC/aprobar" @{ valor_devolver = 500 } $token $null).Status -eq 400)
+        $apC = Invoke-Api "POST" "$url/$idSC/aprobar" @{} $token $null
+        Check "el ADMIN aprueba el cambio -> 200 y se aplico" (($apC.Status -eq 200) -and $apC.Data.solicitud.aplicada -and (-not $apC.Data.solicitud.por_devolver)) ("estado " + $apC.Status + " " + $apC.Text)
+        $facCNueva = (Invoke-Api "GET" "$FacturacionUrl/facturas/$facC" $null $token $null).Data
+        Check "los pagos de C ahora son de transferencia" ((@($facCNueva.pagos).Count -eq 1) -and (@($facCNueva.pagos)[0].metodo_pago -eq "TRANSFERENCIA"))
+        $c3 = Invoke-Api "GET" "$TurnosUrl/turnos/actual/cuadre" $null $ta2 $null
+        Check "el efectivo esperado bajo y la transferencia subio" (([int64]$c3.Data.esperado_con_base -eq ($base + $precio)) -and ([int64]$c3.Data.resumen.por_metodo.TRANSFERENCIA.total -eq $precio)) ("esperado " + $c3.Data.esperado_con_base)
+      }
+
+      # --- D: rechazo, y otra solicitud que queda pendiente al cerrar ---
+      $sd = Invoke-Api "POST" $url @{ factura_id = $facD; tipo = "ANULACION"; motivo = "Prueba: al cliente no le gusto" } $ta2 $null
+      Check "pedir la anulacion de D -> 201" ($sd.Status -eq 201) ("estado " + $sd.Status + " " + $sd.Text)
+      if ($sd.Status -eq 201) {
+        $idSD = [int64]$sd.Data.solicitud.id
+        Check "rechazar sin explicar la razon -> 400" ((Invoke-Api "POST" "$url/$idSD/rechazar" @{} $token $null).Status -eq 400)
+        $rcD = Invoke-Api "POST" "$url/$idSD/rechazar" @{ nota = "Ya se habia consumido" } $token $null
+        Check "el ADMIN rechaza -> 200, sin dinero que devolver" (($rcD.Status -eq 200) -and ($rcD.Data.solicitud.estado -eq "RECHAZADA") -and (-not $rcD.Data.solicitud.requiere_devolucion)) ("estado " + $rcD.Status + " " + $rcD.Text)
+        Check "rechazar dos veces -> 409" ((Invoke-Api "POST" "$url/$idSD/rechazar" @{ nota = "otra vez" } $token $null).Status -eq 409)
+        Check "una solicitud rechazada no se puede devolver -> 409" ((Invoke-Api "POST" "$url/$idSD/devolver" @{} $ta2 $null).Status -eq 409)
+        Check "la factura D sigue EMITIDA" ((Invoke-Api "GET" "$FacturacionUrl/facturas/$facD" $null $token $null).Data.estado -eq "EMITIDA")
+      }
+      $sd2 = Invoke-Api "POST" $url @{ factura_id = $facD; tipo = "CAMBIO_METODO"; motivo = "Prueba: pago con tarjeta, no en efectivo"; pagos = @(@{ metodo_pago = "TARJETA"; valor = $precio }) } $ta2 $null
+      Check "tras un rechazo se puede pedir otra cosa sobre la venta -> 201" ($sd2.Status -eq 201) ("estado " + $sd2.Status + " " + $sd2.Text)
+
+      # --- permisos entre cajeros ---
+      Check "el ADMIN ve todas las solicitudes de la prueba" (@((Invoke-Api "GET" "$url?turno_id=$turnoAn" $null $token $null).Data).Count -eq 4)
+      $cT = Invoke-Api "GET" "$FacturacionUrl/reportes/turno/$turnoAn" $null $ta2 $null
+      Check "el resumen del turno cuenta 1 solicitud pendiente" ([int64]$cT.Data.solicitudes_pendientes -eq 1) ("pendientes " + $cT.Data.solicitudes_pendientes)
+
+      # --- cierre: el esperado descuenta lo devuelto y la foto guarda las devoluciones ---
+      $cuadreFinal = Invoke-Api "GET" "$TurnosUrl/turnos/actual/cuadre" $null $ta2 $null
+      $esperadoFinal = [int64]$cuadreFinal.Data.esperado_con_base
+      Check "antes de cerrar: esperado = base + 1 venta en efectivo (A se devolvio, C cambio de metodo)" ($esperadoFinal -eq ($base + $precio)) ("esperado " + $esperadoFinal)
+      $cierreA = Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{}; incluye_base = $true; deja_en_caja = 0; datafono_total = $precio; notas = "cierre de prueba de anulaciones" } $ta2 $null
+      Check "cerrar el turno con una solicitud pendiente -> 200" ($cierreA.Status -eq 200) ("estado " + $cierreA.Status + " " + $cierreA.Text)
+      if ($cierreA.Status -eq 200) {
+        $tc = $cierreA.Data.turno
+        Check "la foto del cierre guarda el efectivo esperado ya descontado" ([int64]$tc.efectivo_esperado -eq $esperadoFinal)
+        Check "la foto guarda lo devuelto: efectivo y tarjeta" (([int64]$tc.devoluciones_efectivo -eq $precio) -and ([int64]$tc.devoluciones_tarjeta -eq $precio) -and ([int64]$tc.devoluciones_transferencia -eq 0)) ("ef " + $tc.devoluciones_efectivo + " ta " + $tc.devoluciones_tarjeta)
+        Check "la foto guarda las solicitudes que quedaron pendientes (1)" ([int64]$tc.solicitudes_pendientes -eq 1)
+        Check "las ventas del turno cerrado siguen brutas (3 en efectivo se vendieron al cobrar; una paso a transferencia)" ([int64]$tc.total_ventas -eq (5 * $precio))
+
+        # --- turno cerrado: el cambio de metodo se aprueba pero NO toca las cifras ---
+        $abA2 = Invoke-Api "POST" "$TurnosUrl/turnos/abrir" @{ base_efectivo = 0; nota = "prueba de anulaciones, segundo turno" } $ta2 $null
+        Check "el cajero abre otro turno -> 201" ($abA2.Status -eq 201) ("estado " + $abA2.Status + " " + $abA2.Text)
+        if ($abA2.Status -eq 201) {
+          $turnoAn2 = [int64]$abA2.Data.turno.id
+          $script:turnosCreados += $turnoAn2
+          $apD2 = Invoke-Api "POST" "$url/$([int64]$sd2.Data.solicitud.id)/aprobar" @{} $token $null
+          Check "venta de un turno CERRADO: el admin aprueba el cambio -> 200" ($apD2.Status -eq 200) ("estado " + $apD2.Status + " " + $apD2.Text)
+          Check "...pero queda solo como nota: no se aplico" (-not $apD2.Data.solicitud.aplicada)
+          $facDDespues = (Invoke-Api "GET" "$FacturacionUrl/facturas/$facD" $null $token $null).Data
+          Check "los pagos de D siguen igual (efectivo): el turno cerrado no se toca" (@($facDDespues.pagos)[0].metodo_pago -eq "EFECTIVO")
+          $tCerrado = (Invoke-Api "GET" "$TurnosUrl/turnos/$turnoAn" $null $token $null).Data
+          Check "la foto del turno cerrado no cambio" (([int64]$tCerrado.efectivo_esperado -eq $esperadoFinal) -and ([int64]$tCerrado.solicitudes_pendientes -eq 1))
+          $null = Invoke-Api "POST" "$TurnosUrl/turnos/$turnoAn2/cerrar" @{ conteo = @{}; incluye_base = $false; deja_en_caja = 0; datafono_total = 0 } $token $null
+        }
+      }
+    }
+  }
+}
+if ($anId -gt 0) {
+  Check "eliminar el cajero de prueba de anulaciones -> 200" ((Invoke-Api "DELETE" "$UsuariosUrl/usuarios/$anId" $null $token $null).Status -eq 200)
+}
+
+Titulo "14. Coherencia de TODOS los datos (ordenes vs facturas)"
 $ordenes = @((Invoke-Api "GET" "$OrdenesUrl/ordenes" $null $token $null).Data)
 $facturas = @((Invoke-Api "GET" "$FacturacionUrl/facturas" $null $token $null).Data)
 Write-Host "  Resumen de ordenes por estado:"
@@ -728,6 +903,7 @@ $keys = (($script:clavesUsadas | Sort-Object -Unique) | ForEach-Object { "'" + $
 $idsT = ($script:turnosCreados | Sort-Object -Unique) -join ","
 $sql = @()
 $sql += "SET NAMES utf8mb4;"
+if ($idsF) { $sql += "DELETE FROM facturacion.solicitudes WHERE factura_id IN ($idsF);" }
 if ($idsF) { $sql += "DELETE FROM facturacion.pagos WHERE factura_id IN ($idsF);" }
 if ($idsF) { $sql += "DELETE FROM facturacion.facturas WHERE id IN ($idsF);" }
 if ($idsO) { $sql += "DELETE FROM facturacion.facturas WHERE orden_id IN ($idsO);" }

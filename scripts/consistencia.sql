@@ -5,7 +5,7 @@
 --   docker cp scripts\consistencia.sql perrones_db:/tmp/consistencia.sql
 --   docker exec perrones_db sh -c "mysql -uroot -t < /tmp/consistencia.sql"
 --
--- Lo ideal es que las consultas 1 a 11 devuelvan 0 filas (la 12 y la 13 son solo informativas).
+-- Lo ideal es que las consultas 1 a 17 y 23 a 27 devuelvan 0 filas (las marcadas "informativo" solo muestran datos).
 SET NAMES utf8mb4;
 
 SELECT '1. Ordenes PAGADA sin factura (el caso [CRITICO] de los logs)' AS revision;
@@ -37,10 +37,11 @@ SELECT id, codigo, estado, estado_pago, paga_al_final
 FROM ordenes.ordenes
 WHERE estado = 'ENTREGADA' AND estado_pago <> 'PAGADA' AND paga_al_final = 0;
 
-SELECT '6. Ordenes CANCELADA que figuran como pagadas' AS revision;
-SELECT id, codigo, estado, estado_pago
-FROM ordenes.ordenes
-WHERE estado = 'CANCELADA' AND estado_pago = 'PAGADA';
+SELECT '6. Ordenes CANCELADA que figuran como pagadas (salvo las anuladas con una factura ANULADA)' AS revision;
+SELECT o.id, o.codigo, o.estado, o.estado_pago
+FROM ordenes.ordenes o
+WHERE o.estado = 'CANCELADA' AND o.estado_pago = 'PAGADA'
+  AND NOT EXISTS (SELECT 1 FROM facturacion.facturas f WHERE f.orden_id = o.id AND f.estado = 'ANULADA');
 
 SELECT '7. Codigos temporales o claves de idempotencia sin respuesta (restos de un fallo)' AS revision;
 SELECT 'factura' AS tipo, id, codigo AS dato FROM facturacion.facturas WHERE codigo NOT LIKE 'FAC-%'
@@ -136,11 +137,66 @@ FROM ordenes.mesas m
 JOIN ordenes.ordenes o ON o.mesa_activa = m.numero
 ORDER BY m.numero;
 
-SELECT '22. (informativo) Turnos cerrados donde el datafono o los comprobantes no cuadraron con las ventas' AS revision;
+SELECT '22. (informativo) Turnos cerrados donde el datafono (ventas con tarjeta menos lo devuelto) o los comprobantes no cuadraron' AS revision;
 SELECT id, usuario_nombre,
-       ventas_tarjeta, datafono_total,
+       ventas_tarjeta, COALESCE(devoluciones_tarjeta, 0) AS devuelto_tarjeta, datafono_total,
        ventas_transferencia, comprobantes_total
 FROM turnos.turnos
 WHERE estado = 'CERRADO'
-  AND ((datafono_total IS NOT NULL AND datafono_total <> ventas_tarjeta)
+  AND ((datafono_total IS NOT NULL AND datafono_total <> ventas_tarjeta - COALESCE(devoluciones_tarjeta, 0))
     OR (comprobantes_total IS NOT NULL AND comprobantes_total <> ventas_transferencia));
+
+
+SELECT '23. Facturas ANULADA sin una solicitud de anulacion aprobada (o al reves)' AS revision;
+SELECT f.id, f.codigo, f.estado, 'anulada sin solicitud aprobada' AS problema
+FROM facturacion.facturas f
+WHERE f.estado = 'ANULADA'
+  AND NOT EXISTS (SELECT 1 FROM facturacion.solicitudes s
+                  WHERE s.factura_id = f.id AND s.tipo = 'ANULACION' AND s.estado = 'APROBADA')
+UNION ALL
+SELECT f.id, f.codigo, f.estado, 'anulacion aprobada y la factura sigue emitida'
+FROM facturacion.facturas f
+JOIN facturacion.solicitudes s ON s.factura_id = f.id AND s.tipo = 'ANULACION' AND s.estado = 'APROBADA'
+WHERE f.estado <> 'ANULADA';
+
+SELECT '24. Facturas ANULADA cuya orden no quedo CANCELADA y pagada' AS revision;
+SELECT f.id, f.codigo, o.id AS orden_id, o.estado, o.estado_pago
+FROM facturacion.facturas f
+JOIN ordenes.ordenes o ON o.id = f.orden_id
+WHERE f.estado = 'ANULADA' AND NOT (o.estado = 'CANCELADA' AND o.estado_pago = 'PAGADA');
+
+SELECT '25. Devoluciones mal registradas (valor mayor al permitido, sin turno o sin metodo)' AS revision;
+SELECT id, factura_id, estado, valor_maximo, valor_devolver, devuelto, devuelto_turno_id, metodo_devolucion
+FROM facturacion.solicitudes
+WHERE valor_devolver > valor_maximo
+   OR (estado <> 'APROBADA' AND (valor_devolver <> 0 OR devuelto = 1))
+   OR (devuelto = 1 AND (devuelto_turno_id IS NULL OR metodo_devolucion IS NULL OR valor_devolver <= 0));
+
+SELECT '26. Facturas a las que se les devolvio mas de lo que cobraron' AS revision;
+SELECT f.id, f.codigo, f.total, SUM(s.valor_devolver) AS devuelto_o_aprobado
+FROM facturacion.facturas f
+JOIN facturacion.solicitudes s ON s.factura_id = f.id AND s.estado = 'APROBADA'
+GROUP BY f.id, f.codigo, f.total
+HAVING SUM(s.valor_devolver) > f.total;
+
+SELECT '27. Turnos cerrados cuya foto de devoluciones no coincide con las solicitudes' AS revision;
+SELECT t.id, t.usuario_nombre,
+       t.devoluciones_efectivo, t.devoluciones_tarjeta, t.devoluciones_transferencia,
+       COALESCE(SUM(CASE WHEN s.metodo_devolucion = 'EFECTIVO' THEN s.valor_devolver END), 0) AS efectivo_real,
+       COALESCE(SUM(CASE WHEN s.metodo_devolucion = 'TARJETA' THEN s.valor_devolver END), 0) AS tarjeta_real,
+       COALESCE(SUM(CASE WHEN s.metodo_devolucion = 'TRANSFERENCIA' THEN s.valor_devolver END), 0) AS transferencia_real
+FROM turnos.turnos t
+LEFT JOIN facturacion.solicitudes s ON s.devuelto_turno_id = t.id AND s.devuelto = 1
+WHERE t.estado = 'CERRADO' AND t.devoluciones_efectivo IS NOT NULL
+GROUP BY t.id, t.usuario_nombre, t.devoluciones_efectivo, t.devoluciones_tarjeta, t.devoluciones_transferencia
+HAVING t.devoluciones_efectivo <> efectivo_real
+    OR t.devoluciones_tarjeta <> tarjeta_real
+    OR t.devoluciones_transferencia <> transferencia_real;
+
+SELECT '28. (informativo) Solicitudes pendientes o con dinero aprobado que aun no se devuelve' AS revision;
+SELECT s.id, f.codigo AS factura, s.tipo, s.estado, s.valor_devolver, s.solicitado_por_nombre, s.creada_en
+FROM facturacion.solicitudes s
+JOIN facturacion.facturas f ON f.id = s.factura_id
+WHERE s.estado = 'PENDIENTE'
+   OR (s.estado = 'APROBADA' AND s.valor_devolver > 0 AND s.devuelto = 0)
+ORDER BY s.creada_en;

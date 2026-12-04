@@ -41,6 +41,13 @@ function ResumenCierre({ turno, destacarFondo = false }) {
   const hayDatafono = turno.datafono_total !== null && turno.datafono_total !== undefined;
   const hayDiferenciaApertura =
     turno.diferencia_apertura !== null && turno.diferencia_apertura !== undefined;
+  const devolucionesTotal =
+    Number(turno.devoluciones_efectivo || 0) +
+    Number(turno.devoluciones_tarjeta || 0) +
+    Number(turno.devoluciones_transferencia || 0);
+  const pendientes = Number(turno.solicitudes_pendientes || 0);
+  // Lo que debió marcar el datáfono: ventas con tarjeta menos lo devuelto por tarjeta
+  const tarjetaNeta = Number(turno.ventas_tarjeta || 0) - Number(turno.devoluciones_tarjeta || 0);
 
   return (
     <div className="space-y-4">
@@ -113,6 +120,29 @@ function ResumenCierre({ turno, destacarFondo = false }) {
         )}
       </Bloque>
 
+      {(devolucionesTotal > 0 || pendientes > 0) && (
+        <Bloque titulo="Devoluciones a clientes">
+          {devolucionesTotal > 0 && (
+            <>
+              <Fila titulo="En efectivo" valor={formatoPesos(turno.devoluciones_efectivo || 0)} />
+              <Fila titulo="Por tarjeta" valor={formatoPesos(turno.devoluciones_tarjeta || 0)} />
+              <Fila titulo="Por transferencia" valor={formatoPesos(turno.devoluciones_transferencia || 0)} />
+              <div className="border-t border-slate-100 pt-1.5">
+                <Fila titulo="Total devuelto" valor={formatoPesos(devolucionesTotal)} fuerte />
+              </div>
+              <p className="text-xs text-slate-400">
+                Lo devuelto en efectivo ya está descontado del esperado; lo devuelto por tarjeta, del datáfono.
+              </p>
+            </>
+          )}
+          {pendientes > 0 && (
+            <p className="rounded-lg bg-amber-50 p-2 text-sm text-amber-800">
+              Al cerrar quedaban {pendientes} {pendientes === 1 ? "solicitud pendiente" : "solicitudes pendientes"} de aprobación.
+            </p>
+          )}
+        </Bloque>
+      )}
+
       {hayComprobantes && (
         <Bloque titulo="Transferencias">
           <Fila titulo="Cobradas" valor={formatoPesos(turno.ventas_transferencia || 0)} />
@@ -132,12 +162,19 @@ function ResumenCierre({ turno, destacarFondo = false }) {
 
       {hayDatafono && (
         <Bloque titulo="Datáfono (tarjeta)">
-          <Fila titulo="Cobrado con tarjeta en el sistema" valor={formatoPesos(turno.ventas_tarjeta || 0)} />
+          <Fila
+            titulo={
+              Number(turno.devoluciones_tarjeta) > 0
+                ? "Cobrado con tarjeta, menos lo devuelto"
+                : "Cobrado con tarjeta en el sistema"
+            }
+            valor={formatoPesos(tarjetaNeta)}
+          />
           <Fila titulo="Total que dijo el datáfono" valor={formatoPesos(turno.datafono_total || 0)} />
           <div className="flex items-center justify-between border-t border-slate-100 pt-2">
             <span className="text-sm font-semibold text-slate-700">Resultado</span>
             <DiferenciaCaja
-              diferencia={Number(turno.datafono_total) - Number(turno.ventas_tarjeta || 0)}
+              diferencia={Number(turno.datafono_total) - tarjetaNeta}
               textos={TEXTOS_VALOR_DATAFONO}
             />
           </div>

@@ -5,6 +5,7 @@ import DiferenciaCaja from "./DiferenciaCaja";
 import { conteoParaEnviar, totalConteo } from "../utils/denominaciones";
 import ComprobantesTransferencia from "./ComprobantesTransferencia";
 import DatafonoCierre from "./DatafonoCierre";
+import PedidosAbiertosCierre from "./PedidosAbiertosCierre";
 import { formatoPesos } from "../utils/formato";
 
 const Paso = ({ numero, titulo, children }) => (
@@ -41,9 +42,19 @@ function FormularioCierre({
   const [dejaTexto, setDejaTexto] = useState(null); // null = todavía se usa la sugerencia
   const [notas, setNotas] = useState("");
 
-  const ventasEfectivo = ventas.por_metodo.EFECTIVO.total;
+  // Lo devuelto a clientes en este turno baja el efectivo esperado y el total que debe marcar el datáfono
+  const devuelto = (metodo) => ventas.devoluciones?.por_metodo?.[metodo]?.total || 0;
+  const devueltoEfectivo = devuelto("EFECTIVO");
+  const ventasEfectivo = ventas.por_metodo.EFECTIVO.total - devueltoEfectivo;
   const transferencias = ventas.por_metodo.TRANSFERENCIA;
-  const tarjeta = ventas.por_metodo.TARJETA;
+  const tarjeta = {
+    ...ventas.por_metodo.TARJETA,
+    total: ventas.por_metodo.TARJETA.total - devuelto("TARJETA"),
+  };
+  const pendientes = ventas.solicitudes_pendientes || 0;
+
+  // Pedidos abiertos que impiden cerrar (null = todavía no se sabe; el servidor también lo exige)
+  const [abiertos, setAbiertos] = useState(null);
 
   // El total del datáfono es obligatorio. Si no hubo ventas con tarjeta ya viene en 0
   // (se puede cambiar por si el datáfono marcó algo).
@@ -64,7 +75,7 @@ function FormularioCierre({
 
   const enviar = (e) => {
     e.preventDefault();
-    if (dejaDeMas || falta) return;
+    if (dejaDeMas || falta || abiertos > 0) return;
     onConfirmar({
       conteo: conteoParaEnviar(conteo),
       incluye_base: incluyeBase,
@@ -81,6 +92,31 @@ function FormularioCierre({
 
   return (
     <form onSubmit={enviar} onKeyDown={sinEnter} className="space-y-6">
+      {/* La clave hace que, si el servidor rechaza el cierre, la lista se consulte otra vez */}
+      <PedidosAbiertosCierre key={error || "ok"} onCantidad={setAbiertos} />
+
+      {(devueltoEfectivo > 0 || devuelto("TARJETA") > 0 || pendientes > 0) && (
+        <p className="rounded-xl border border-sky-200 bg-sky-50 p-3 text-sm text-sky-900">
+          {devueltoEfectivo > 0 && (
+            <>
+              Devolviste <span className="font-bold">{formatoPesos(devueltoEfectivo)}</span> en efectivo: ya está descontado de lo
+              esperado.{" "}
+            </>
+          )}
+          {devuelto("TARJETA") > 0 && (
+            <>
+              Devolviste <span className="font-bold">{formatoPesos(devuelto("TARJETA"))}</span> por tarjeta: el datáfono debe marcar
+              esa cantidad menos.{" "}
+            </>
+          )}
+          {pendientes > 0 && (
+            <>
+              Quedan <span className="font-bold">{pendientes}</span> solicitudes sin aprobar; se resuelven aparte y no frenan el cierre.
+            </>
+          )}
+        </p>
+      )}
+
       <Paso numero={1} titulo="Cuenta el efectivo de la caja">
         <PanelDenominaciones conteo={conteo} onChange={setConteo} deshabilitado={ocupado} />
 
@@ -103,7 +139,8 @@ function FormularioCierre({
         <div className="space-y-2 rounded-xl border border-slate-200 p-4">
           <p className="flex justify-between text-sm">
             <span className="text-slate-500">
-              Esperado ({incluyeBase ? "base + " : ""}efectivo vendido {formatoPesos(ventasEfectivo)})
+              Esperado ({incluyeBase ? "base + " : ""}efectivo vendido {formatoPesos(ventasEfectivo)}
+              {devueltoEfectivo > 0 ? ", ya sin lo devuelto" : ""})
             </span>
             <span className="font-bold tabular-nums text-slate-900">{formatoPesos(esperado)}</span>
           </p>
@@ -188,6 +225,12 @@ function FormularioCierre({
         </div>
       )}
 
+      {abiertos > 0 && (
+        <p className="text-right text-sm font-semibold text-amber-600">
+          Resuelve los pedidos abiertos de arriba para poder cerrar.
+        </p>
+      )}
+
       {falta && (
         <p className="text-right text-sm font-semibold text-amber-600">
           Para cerrar escribe el total que dice el datáfono (paso 4).
@@ -205,7 +248,7 @@ function FormularioCierre({
         </button>
         <button
           type="submit"
-          disabled={ocupado || dejaDeMas || falta}
+          disabled={ocupado || dejaDeMas || falta || abiertos > 0}
           className="flex cursor-pointer items-center gap-2 rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-60"
         >
           {ocupado && <Loader2 className="h-4 w-4 animate-spin" />}

@@ -11,8 +11,9 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { crearOrden } from "../API/ordenesApi";
+import { crearOrden, cancelarOrden } from "../API/ordenesApi";
 import { crearFactura } from "../API/facturacionApi"; // NUEVA IMPORTACIÓN
+import { prepararVenta, borrarIntento } from "../utils/ventaEnCurso";
 
 function PasarelaPago() {
   const location = useLocation();
@@ -282,13 +283,13 @@ function PasarelaPago() {
 
       const payloadOrden = { productos: productosPayload };
 
-      // 2. Crear la orden en MS de Órdenes
-      const resultadoOrden = await crearOrden(payloadOrden);
-      const ordenId = resultadoOrden.orden_id || resultadoOrden.id;
-
-      if (!ordenId) {
-        throw new Error("No se obtuvo el ID de la orden creada");
-      }
+      // 2. Crear la orden en MS de Órdenes, o reutilizar la del intento anterior
+      //    si el pedido no cambió (así un reintento no duplica la venta)
+      const { ordenId, idempotencyKey } = await prepararVenta({
+        payloadOrden,
+        crearOrden,
+        cancelarOrden,
+      });
 
       // 3. Formatear los pagos para MS de Facturación
       const pagosFormateados = [];
@@ -318,8 +319,7 @@ function PasarelaPago() {
         pagos: pagosFormateados,
       };
 
-      // 5. Generar Idempotency Key y llamar al MS de Facturación
-      const idempotencyKey = crypto.randomUUID();
+      // 5. Llamar al MS de Facturación (con la misma clave en cada reintento)
       const resultadoFactura = await crearFactura(
         payloadFactura,
         idempotencyKey,
@@ -336,9 +336,14 @@ function PasarelaPago() {
 
       sessionStorage.removeItem("orden_en_curso");
       sessionStorage.removeItem("subtotal_en_curso");
+      borrarIntento();
       navigate("/");
     } catch (err) {
-      alert(`Error al procesar la venta: ${err}`);
+      // 409: la orden ya no se puede facturar (cancelada, ya pagada...): el próximo
+      // intento debe empezar con una orden nueva. Con cualquier otro error se
+      // conserva la orden para reintentar sobre la misma.
+      if (err?.status === 409) borrarIntento();
+      alert(`Error al procesar la venta: ${err?.message || err}`);
     } finally {
       setConfirmando(false);
     }

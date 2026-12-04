@@ -14,3 +14,13 @@ export const crearOrden = async (datosOrden) => {
     throw error.response?.data?.error || 'Error al crear la orden en el servidor';
   }
 };
+
+// Cancela una orden que quedó sin cobrar. Si ya no se puede (por ejemplo, ya está
+// pagada) el backend responde 409 y se ignora: no es un error para el cajero.
+export const cancelarOrden = async (id) => {
+  try {
+    await api.patch(`/ordenes/${id}/estado`, { estado: 'CANCELADA' });
+  } catch {
+    // nada que hacer
+  }
+};

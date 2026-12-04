@@ -15,6 +15,10 @@ export const crearFactura = async (payload, idempotencyKey) => {
     return response.data;
   } catch (error) {
     console.error("Error al crear factura:", error.response?.data || error);
-    throw error.response?.data?.error || "Error al procesar la facturación";
+    // Se conserva el código HTTP para que la pantalla sepa si puede reintentar
+    throw Object.assign(
+      new Error(error.response?.data?.error || "Error al procesar la facturación"),
+      { status: error.response?.status },
+    );
   }
 };

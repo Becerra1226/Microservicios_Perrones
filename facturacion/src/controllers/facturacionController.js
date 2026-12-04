@@ -395,12 +395,13 @@ router.post("/facturas", idempotencyMiddleware, async (req, res) => {
 function formatearResumen({ totales, porMetodo, lista }) {
   const metodos = {};
   for (const metodo of METODOS_VALIDOS) {
-    metodos[metodo] = { total: 0, pagos: 0 };
+    metodos[metodo] = { total: 0, pagos: 0, facturas: 0 };
   }
   for (const fila of porMetodo) {
     metodos[fila.metodo_pago] = {
       total: Number(fila.total),
       pagos: Number(fila.pagos),
+      facturas: Number(fila.facturas),
     };
   }
 
@@ -418,6 +419,10 @@ function formatearResumen({ totales, porMetodo, lista }) {
       propina: Number(f.propina),
       total: Number(f.total),
       fecha_facturacion: f.fecha_facturacion,
+      pagos: (f.pagos || []).map((p) => ({
+        metodo_pago: p.metodo_pago,
+        valor: Number(p.valor),
+      })),
     })),
   };
 }

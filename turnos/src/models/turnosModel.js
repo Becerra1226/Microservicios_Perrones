@@ -15,6 +15,7 @@ class TurnoAbiertoError extends Error {}
 const COLUMNAS = `id, usuario_id, usuario_nombre, base_efectivo, conteo_apertura,
   base_esperada, diferencia_apertura, nota_apertura,
   efectivo_deja, efectivo_retirado, comprobantes_total, comprobantes_cantidad,
+  tarjeta_pagos, transferencia_pagos, datafono_cantidad, datafono_total,
   abierto_en, cerrado_en, estado, cerrado_por,
   facturas, total_ventas, total_propinas,
   ventas_efectivo, ventas_tarjeta, ventas_transferencia,
@@ -137,6 +138,8 @@ async function cerrarTurno(id, datos) {
         incluye_base = ?, efectivo_esperado = ?, efectivo_contado = ?, diferencia = ?,
         efectivo_deja = ?, efectivo_retirado = ?,
         comprobantes_total = ?, comprobantes_cantidad = ?,
+        tarjeta_pagos = ?, transferencia_pagos = ?,
+        datafono_cantidad = ?, datafono_total = ?,
         conteo_cierre = ?, notas = ?
      WHERE id = ? AND estado = 'ABIERTO'`,
     [
@@ -155,6 +158,10 @@ async function cerrarTurno(id, datos) {
       datos.efectivo_retirado,
       datos.comprobantes_total,
       datos.comprobantes_cantidad,
+      datos.tarjeta_pagos,
+      datos.transferencia_pagos,
+      datos.datafono_cantidad,
+      datos.datafono_total,
       JSON.stringify(datos.conteo_cierre),
       datos.notas,
       id,

@@ -152,7 +152,8 @@ async function getResumen({ desde, hasta, turnoId, usuarioId }) {
   );
 
   const [porMetodo] = await conection.query(
-    `SELECT p.metodo_pago, COALESCE(SUM(p.valor), 0) AS total, COUNT(*) AS pagos
+    `SELECT p.metodo_pago, COALESCE(SUM(p.valor), 0) AS total, COUNT(*) AS pagos,
+            COUNT(DISTINCT p.factura_id) AS facturas
      FROM pagos p
      JOIN facturas f ON f.id = p.factura_id
      WHERE ${where}
@@ -169,6 +170,23 @@ async function getResumen({ desde, hasta, turnoId, usuarioId }) {
      LIMIT 500`,
     valores,
   );
+
+  // Cómo se pagó cada factura de la lista (para poder filtrar por método de pago)
+  const pagosPorFactura = {};
+  if (lista.length > 0) {
+    const [pagos] = await conection.query(
+      `SELECT factura_id, metodo_pago, valor FROM pagos
+       WHERE factura_id IN (?) ORDER BY id`,
+      [lista.map((f) => f.id)],
+    );
+    for (const p of pagos) {
+      (pagosPorFactura[p.factura_id] ||= []).push({
+        metodo_pago: p.metodo_pago,
+        valor: p.valor,
+      });
+    }
+  }
+  for (const f of lista) f.pagos = pagosPorFactura[f.id] || [];
 
   return { totales: totales[0], porMetodo, lista };
 }

@@ -1,4 +1,5 @@
 SET NAMES utf8mb4;
+SET time_zone = '+00:00';
 CREATE DATABASE IF NOT EXISTS `ordenes`;
 USE `ordenes`;
 SET FOREIGN_KEY_CHECKS=0;

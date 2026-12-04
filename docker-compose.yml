@@ -3,10 +3,12 @@ services:
   mysql-server:
     image: mysql:8.0
     container_name: perrones_db
+    command: --default-time-zone=-05:00 # hora de Colombia para NOW() y los TIMESTAMP
     ports:
       - "3306:3306"
     environment:
       MYSQL_ALLOW_EMPTY_PASSWORD: "yes" # Permite el DB_PASSWORD vacío
+      TZ: America/Bogota
     volumes:
       - ./databases:/docker-entrypoint-initdb.d # Carpeta con tus .sql
       - mysql_data:/var/lib/mysql
@@ -25,6 +27,7 @@ services:
       DB_PASSWORD:
       DB_NAME: perrones
       PORT: 3001
+      TZ: America/Bogota
     depends_on:
       - mysql-server # <-- Añadido
 
@@ -41,6 +44,7 @@ services:
       DB_PASSWORD:
       DB_NAME: usuarios
       PORT: 3003
+      TZ: America/Bogota
     depends_on:
       - mysql-server # <-- Añadido
 
@@ -57,6 +61,7 @@ services:
       DB_PASSWORD:
       DB_NAME: ordenes
       PORT: 3002
+      TZ: America/Bogota
       PRODUCTOS_URL: http://productos:3001
     depends_on:
       - mysql-server # <-- Añadido
@@ -75,6 +80,7 @@ services:
       DB_PASSWORD:
       DB_NAME: facturacion
       PORT: 3004
+      TZ: America/Bogota
       ORDENES_URL: http://ordenes:3002
     depends_on:
       - mysql-server # <-- Añadido

@@ -103,6 +103,9 @@ async function updateUsuario(
     campos.push("rol = ?");
     valores.push(rol);
   }
+  if (campos.length === 0) {
+    throw new Error("No hay campos para actualizar");
+  }
   valores.push(id);
   const result = await conection.query(
     `UPDATE usuarios

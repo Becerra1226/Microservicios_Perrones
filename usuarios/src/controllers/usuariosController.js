@@ -3,6 +3,12 @@ const router = express.Router();
 const bcrypt = require('bcrypt');
 const usuariosModel = require('../models/usuariosModel');
 
+// Reglas de validación compartidas por POST y PATCH (una sola fuente de verdad)
+const REGEX_CORREO = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const REGEX_PASSWORD = /^(?=.*[A-Z])(?=.*[a-z])(?=.*\d)(?=.*[@$!%*?&]).{8,}$/;
+const MENSAJE_PASSWORD = 'La contraseña debe tener mínimo 8 caracteres, una mayúscula, una minúscula, un número y un carácter especial.';
+const ROLES_VALIDOS = ['ADMIN', 'CAJERO'];
+
 //=======================================
 // obtener todos los usuarios
 //=======================================
@@ -63,8 +69,7 @@ router.post('/usuarios', async (req, res) => {
         }
 
         // Validar formato del correo
-        const regexCorreo = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-        if (!regexCorreo.test(correo)) {
+        if (!REGEX_CORREO.test(correo)) {
             return res.status(400).json({
                 error: 'Correo electrónico inválido'
             });
@@ -79,16 +84,14 @@ router.post('/usuarios', async (req, res) => {
         }
 
         // Validar contraseña
-        const regexPassword = /^(?=.*[A-Z])(?=.*[a-z])(?=.*\d)(?=.*[@$!%*?&]).{8,}$/;
-        if (!regexPassword.test(password)) {
+        if (!REGEX_PASSWORD.test(password)) {
             return res.status(400).json({
-                error: 'La contraseña debe tener mínimo 8 caracteres, una mayúscula, una minúscula, un número y un carácter especial.'
+                error: MENSAJE_PASSWORD
             });
         }
 
         // Validar rol
-        const rolesValidos = ['ADMIN', 'CAJERO'];
-        if (!rolesValidos.includes(rol)) {
+        if (!ROLES_VALIDOS.includes(rol)) {
             return res.status(400).json({
                 error: 'Rol inválido'
             });
@@ -122,44 +125,67 @@ router.post('/usuarios', async (req, res) => {
 router.patch('/usuarios/:id', async (req, res) => {
     try {
         const id = req.params.id;
-        const { nombre, apellido, correo, telefono, password, rol } = req.body;
-        if (rol){ const roles_validos = ['admin', 'usuario'];
-            if (!roles_validos.includes(rol)) {
+        const { nombre, apellido, correo, telefono, password, rol } = req.body || {};
+
+        // Debe llegar al menos un campo; si no, el UPDATE quedaría sin SET y fallaría en MySQL
+        const camposRecibidos = [nombre, apellido, correo, telefono, password, rol];
+        if (camposRecibidos.every(campo => campo === undefined)) {
+            return res.status(400).json({
+                error: 'Debe enviar al menos un campo para actualizar'
+            });
+        }
+
+        // Los datos obligatorios no se pueden dejar vacíos (igual que en POST)
+        for (const [campo, valor] of [['nombre', nombre], ['apellido', apellido], ['telefono', telefono]]) {
+            if (valor !== undefined && (typeof valor !== 'string' || valor.trim() === '')) {
                 return res.status(400).json({
-                    error: 'Rol inválido'
+                    error: `El campo ${campo} no puede estar vacío`
                 });
             }
         }
 
-    if (correo) {
-        const usuarioExistente = await usuariosModel.getUsuarioByCorreo(correo);
-        if (
-            usuarioExistente.length > 0 &&
-            usuarioExistente[0].id != id
-        ) {
+        // Rol: solo se valida si viene, contra los roles reales de la base de datos
+        if (rol !== undefined && !ROLES_VALIDOS.includes(rol)) {
             return res.status(400).json({
-                error: 'El correo ya está registrado'
+                error: 'Rol inválido'
             });
         }
-    }
 
-    const regexCorreo = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!regexCorreo.test(correo)) {
+        // Correo: solo se valida si viene (antes se exigía siempre)
+        if (correo !== undefined) {
+            if (!REGEX_CORREO.test(correo)) {
+                return res.status(400).json({
+                    error: 'Correo electrónico inválido'
+                });
+            }
 
-        return res.status(400).json({
-            error: 'Correo electrónico inválido'
-        });
+            const usuarioExistente = await usuariosModel.getUsuarioByCorreo(correo);
+            if (usuarioExistente.length > 0 && usuarioExistente[0].id != id) {
+                return res.status(400).json({
+                    error: 'El correo ya está registrado'
+                });
+            }
+        }
 
-    }
+        // Contraseña: se valida con la misma regla que POST y se guarda CIFRADA
+        let passwordHash;
+        if (password !== undefined) {
+            if (!REGEX_PASSWORD.test(password)) {
+                return res.status(400).json({
+                    error: MENSAJE_PASSWORD
+                });
+            }
+            passwordHash = await bcrypt.hash(password, 10);
+        }
 
-    var result = await usuariosModel.updateUsuario(id, nombre, apellido, correo, telefono, password, rol);
-    if (result.affectedRows === 0) {
-        return res.status(404).json({
-            error: 'Usuario no encontrado'
-        });
-    }
+        const result = await usuariosModel.updateUsuario(id, nombre, apellido, correo, telefono, passwordHash, rol);
+        if (result.affectedRows === 0) {
+            return res.status(404).json({
+                error: 'Usuario no encontrado'
+            });
+        }
 
-    res.json({ mensaje: 'Usuario actualizado correctamente' });
+        res.json({ mensaje: 'Usuario actualizado correctamente' });
     } catch (error) {
         console.error(error);
         res.status(500).json({

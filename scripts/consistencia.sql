@@ -74,13 +74,49 @@ FROM ordenes.mesas m
 JOIN ordenes.ordenes o ON o.mesa_activa = m.numero
 WHERE m.activa = 0;
 
-SELECT '12. (informativo) Ordenes por estado' AS revision;
+SELECT '12. Facturas que apuntan a un turno que no existe' AS revision;
+SELECT f.id, f.codigo, f.turno_id
+FROM facturacion.facturas f
+LEFT JOIN turnos.turnos t ON t.id = f.turno_id
+WHERE f.turno_id IS NOT NULL AND t.id IS NULL;
+
+SELECT '13. Turnos cerrados cuyo total guardado no coincide con sus facturas' AS revision;
+SELECT t.id, t.usuario_nombre, t.total_ventas AS total_guardado, COALESCE(SUM(f.total), 0) AS total_facturas
+FROM turnos.turnos t
+LEFT JOIN facturacion.facturas f ON f.turno_id = t.id
+WHERE t.estado = 'CERRADO'
+GROUP BY t.id, t.usuario_nombre, t.total_ventas
+HAVING t.total_ventas <> COALESCE(SUM(f.total), 0);
+
+SELECT '14. Turnos cerrados donde diferencia <> contado - esperado' AS revision;
+SELECT id, usuario_nombre, efectivo_esperado, efectivo_contado, diferencia
+FROM turnos.turnos
+WHERE estado = 'CERRADO' AND diferencia <> efectivo_contado - efectivo_esperado;
+
+SELECT '15. Cajeros con mas de un turno abierto (no deberia pasar)' AS revision;
+SELECT usuario_id, COUNT(*) AS abiertos
+FROM turnos.turnos
+WHERE estado = 'ABIERTO'
+GROUP BY usuario_id
+HAVING COUNT(*) > 1;
+
+SELECT '16. (informativo) Facturas sin turno (las anteriores a la migracion 004 no lo tienen)' AS revision;
+SELECT COUNT(*) AS facturas_sin_turno
+FROM facturacion.facturas
+WHERE turno_id IS NULL;
+
+SELECT '17. (informativo) Turnos abiertos ahora' AS revision;
+SELECT id, usuario_nombre, base_efectivo, abierto_en
+FROM turnos.turnos
+WHERE estado = 'ABIERTO';
+
+SELECT '18. (informativo) Ordenes por estado' AS revision;
 SELECT estado, estado_pago, COUNT(*) AS cantidad
 FROM ordenes.ordenes
 GROUP BY estado, estado_pago
 ORDER BY estado, estado_pago;
 
-SELECT '13. (informativo) Mesas ocupadas ahora' AS revision;
+SELECT '19. (informativo) Mesas ocupadas ahora' AS revision;
 SELECT m.numero, o.codigo, o.estado, o.estado_pago, o.paga_al_final, o.total
 FROM ordenes.mesas m
 JOIN ordenes.ordenes o ON o.mesa_activa = m.numero

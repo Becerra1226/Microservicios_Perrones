@@ -11,6 +11,9 @@ CREATE TABLE IF NOT EXISTS `turnos` (
   `estado` enum('ABIERTO','CERRADO') NOT NULL DEFAULT 'ABIERTO',
   `base_efectivo` decimal(10,2) NOT NULL DEFAULT 0.00,
   `conteo_apertura` json DEFAULT NULL,
+  `base_esperada` decimal(12,2) DEFAULT NULL,
+  `diferencia_apertura` decimal(12,2) DEFAULT NULL,
+  `nota_apertura` varchar(255) DEFAULT NULL,
   `abierto_en` timestamp NOT NULL DEFAULT current_timestamp(),
   `cerrado_en` timestamp NULL DEFAULT NULL,
   `cerrado_por` varchar(100) DEFAULT NULL,
@@ -24,6 +27,10 @@ CREATE TABLE IF NOT EXISTS `turnos` (
   `efectivo_esperado` decimal(12,2) DEFAULT NULL,
   `efectivo_contado` decimal(12,2) DEFAULT NULL,
   `diferencia` decimal(12,2) DEFAULT NULL,
+  `efectivo_deja` decimal(12,2) DEFAULT NULL,
+  `efectivo_retirado` decimal(12,2) DEFAULT NULL,
+  `comprobantes_total` decimal(12,2) DEFAULT NULL,
+  `comprobantes_cantidad` int(11) DEFAULT NULL,
   `conteo_cierre` json DEFAULT NULL,
   `notas` varchar(255) DEFAULT NULL,
   `turno_abierto_de` bigint(20) GENERATED ALWAYS AS (if(`estado` = 'ABIERTO', `usuario_id`, NULL)) STORED,
@@ -31,4 +38,15 @@ CREATE TABLE IF NOT EXISTS `turnos` (
   UNIQUE KEY `uq_un_turno_abierto` (`turno_abierto_de`),
   KEY `idx_turno_usuario` (`usuario_id`),
   KEY `idx_turno_abierto_en` (`abierto_en`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- Valor de cada transferencia que el cajero va anotando durante el turno (para cuadrar al cierre)
+CREATE TABLE IF NOT EXISTS `comprobantes` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `turno_id` bigint(20) NOT NULL,
+  `valor` decimal(10,2) NOT NULL CHECK (`valor` > 0),
+  `creado_en` timestamp NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  KEY `idx_comprobante_turno` (`turno_id`),
+  CONSTRAINT `fk_comprobante_turno` FOREIGN KEY (`turno_id`) REFERENCES `turnos` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;

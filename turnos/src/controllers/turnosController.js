@@ -7,6 +7,7 @@ const { requireRol } = require("../middlewares/auth");
 const { aPesos, validarConteo, MAX_PESOS } = require("../utils/denominaciones");
 
 const MAX_NOTAS = 255;
+const MAX_COMPROBANTES = 500;
 
 // Error con un código HTTP asociado, para responder de forma clara
 class ErrorDeServicio extends Error {
@@ -35,6 +36,9 @@ function darFormato(fila) {
     estado: fila.estado,
     base_efectivo: numero(fila.base_efectivo),
     conteo_apertura: json(fila.conteo_apertura),
+    base_esperada: numero(fila.base_esperada),
+    diferencia_apertura: numero(fila.diferencia_apertura),
+    nota_apertura: fila.nota_apertura,
     abierto_en: fila.abierto_en,
     cerrado_en: fila.cerrado_en,
     cerrado_por: fila.cerrado_por,
@@ -48,6 +52,10 @@ function darFormato(fila) {
     efectivo_esperado: numero(fila.efectivo_esperado),
     efectivo_contado: numero(fila.efectivo_contado),
     diferencia: numero(fila.diferencia),
+    efectivo_deja: numero(fila.efectivo_deja),
+    efectivo_retirado: numero(fila.efectivo_retirado),
+    comprobantes_total: numero(fila.comprobantes_total),
+    comprobantes_cantidad: numero(fila.comprobantes_cantidad),
     conteo_cierre: json(fila.conteo_cierre),
     notas: fila.notas,
   };
@@ -78,6 +86,46 @@ async function obtenerResumenDeTurno(turno_id, authorization) {
 const efectivoEsperado = (turno, resumen, incluyeBase) =>
   Number(resumen.por_metodo?.EFECTIVO?.total || 0) +
   (incluyeBase ? Number(turno.base_efectivo) : 0);
+
+// Lo que dejó en la caja el último turno cerrado (esa es la base que debería haber al abrir)
+async function infoApertura() {
+  const ultimo = await turnosModel.getUltimoCierre();
+  if (!ultimo || ultimo.efectivo_deja === null || ultimo.efectivo_deja === undefined) {
+    return { esperada: null, anterior: null };
+  }
+  return {
+    esperada: Number(ultimo.efectivo_deja),
+    anterior: {
+      id: Number(ultimo.id),
+      usuario_nombre: ultimo.usuario_nombre,
+      cerrado_en: ultimo.cerrado_en,
+    },
+  };
+}
+
+// Comprobantes de un turno: cantidad, suma y lista
+async function resumenComprobantes(turno_id) {
+  const filas = await turnosModel.getComprobantes(turno_id);
+  const lista = filas.map((c) => ({
+    id: Number(c.id),
+    valor: Number(c.valor),
+    creado_en: c.creado_en,
+  }));
+  return {
+    cantidad: lista.length,
+    total: lista.reduce((suma, c) => suma + c.valor, 0),
+    lista,
+  };
+}
+
+// Texto opcional de hasta MAX_NOTAS caracteres: devuelve { texto } o { error }
+function validarTexto(valor, nombre) {
+  if (valor === undefined || valor === null) return { texto: null };
+  if (typeof valor !== "string" || valor.trim().length > MAX_NOTAS) {
+    return { error: `${nombre} debe ser un texto de máximo ${MAX_NOTAS} caracteres` };
+  }
+  return { texto: valor.trim() || null };
+}
 
 function validarId(valor) {
   const id = aPesos(valor);
@@ -120,11 +168,79 @@ router.get("/turnos/actual/cuadre", async (req, res) => {
     res.json({
       turno: darFormato(turno),
       resumen,
+      comprobantes: await resumenComprobantes(turno.id),
       esperado_con_base: efectivoEsperado(turno, resumen, true),
       esperado_sin_base: efectivoEsperado(turno, resumen, false),
     });
   } catch (error) {
     responderError(res, error, "Error al calcular el cuadre del turno");
+  }
+});
+
+// =====================================
+// Qué debería haber en la caja al abrir (lo que dejó el último cierre)
+// =====================================
+router.get("/turnos/apertura", async (req, res) => {
+  try {
+    res.json(await infoApertura());
+  } catch (error) {
+    responderError(res, error, "Error al consultar el fondo de la caja");
+  }
+});
+
+// =====================================
+// Comprobantes de transferencia de mi turno abierto
+// =====================================
+router.get("/turnos/actual/comprobantes", async (req, res) => {
+  try {
+    const turno = await turnosModel.getTurnoAbierto(req.usuario.sub);
+    if (!turno) return res.status(404).json({ error: "No tienes un turno abierto" });
+    res.json(await resumenComprobantes(turno.id));
+  } catch (error) {
+    responderError(res, error, "Error al consultar los comprobantes");
+  }
+});
+
+router.post("/turnos/actual/comprobantes", async (req, res) => {
+  try {
+    const valor = aPesos(req.body?.valor);
+    if (!(valor > 0 && valor <= MAX_PESOS)) {
+      return res.status(400).json({
+        error: "El valor debe ser un entero en pesos (sin decimales) mayor que cero",
+      });
+    }
+
+    const turno = await turnosModel.getTurnoAbierto(req.usuario.sub);
+    if (!turno) return res.status(404).json({ error: "No tienes un turno abierto" });
+
+    const actuales = await turnosModel.getComprobantes(turno.id);
+    if (actuales.length >= MAX_COMPROBANTES) {
+      return res.status(409).json({
+        error: `Un turno no puede tener más de ${MAX_COMPROBANTES} comprobantes`,
+      });
+    }
+
+    await turnosModel.agregarComprobante(turno.id, valor);
+    res.status(201).json(await resumenComprobantes(turno.id));
+  } catch (error) {
+    responderError(res, error, "Error al agregar el comprobante");
+  }
+});
+
+router.delete("/turnos/actual/comprobantes/:id", async (req, res) => {
+  try {
+    const id = validarId(req.params.id);
+    if (!id) return res.status(400).json({ error: "Id de comprobante inválido" });
+
+    const turno = await turnosModel.getTurnoAbierto(req.usuario.sub);
+    if (!turno) return res.status(404).json({ error: "No tienes un turno abierto" });
+
+    if (!(await turnosModel.borrarComprobante(turno.id, id))) {
+      return res.status(404).json({ error: "Comprobante no encontrado" });
+    }
+    res.json(await resumenComprobantes(turno.id));
+  } catch (error) {
+    responderError(res, error, "Error al borrar el comprobante");
   }
 });
 
@@ -146,7 +262,7 @@ router.get("/turnos/mios", async (req, res) => {
 // =====================================
 router.post("/turnos/abrir", async (req, res) => {
   try {
-    const { base_efectivo, conteo } = req.body || {};
+    const { base_efectivo, conteo, nota } = req.body || {};
 
     let base = null;
     let conteoValidado = null;
@@ -181,11 +297,33 @@ router.post("/turnos/abrir", async (req, res) => {
       });
     }
 
+    const textoNota = validarTexto(nota, "La nota");
+    if (textoNota.error) {
+      return res.status(400).json({ error: textoNota.error });
+    }
+
+    // Se compara con lo que dejó el último cierre. Si no coincide se puede abrir igual
+    // (pudo ser un error de quien cerró o de quien cuenta), pero hay que dejar una nota.
+    const { esperada } = await infoApertura();
+    const diferenciaApertura = esperada === null ? null : base - esperada;
+
+    if (diferenciaApertura !== null && diferenciaApertura !== 0 && !textoNota.texto) {
+      return res.status(400).json({
+        error:
+          "La base no coincide con lo que quedó en la caja. Escribe una nota explicando la diferencia",
+        codigo: "NOTA_REQUERIDA",
+        base_esperada: esperada,
+      });
+    }
+
     const turno = await turnosModel.abrirTurno({
       usuario_id: req.usuario.sub,
       usuario_nombre: nombreDe(req.usuario),
       base,
       conteo: conteoValidado,
+      base_esperada: esperada,
+      diferencia_apertura: diferenciaApertura,
+      nota_apertura: textoNota.texto,
     });
 
     res.status(201).json({ mensaje: "Turno abierto", turno: darFormato(turno) });
@@ -201,7 +339,7 @@ router.post("/turnos/abrir", async (req, res) => {
 // Cerrar un turno: cuenta del efectivo, cuadre contra las ventas y foto final.
 // =====================================
 async function cerrarElTurno(req, res, turno) {
-  const { conteo, incluye_base, notas } = req.body || {};
+  const { conteo, incluye_base, notas, deja_en_caja } = req.body || {};
 
   const resultado = validarConteo(conteo);
   if (resultado.error) {
@@ -213,20 +351,29 @@ async function cerrarElTurno(req, res, turno) {
   }
   const incluyeBase = incluye_base !== false;
 
-  let textoNotas = null;
-  if (notas !== undefined && notas !== null) {
-    if (typeof notas !== "string" || notas.trim().length > MAX_NOTAS) {
-      return res.status(400).json({
-        error: `Las notas deben ser un texto de máximo ${MAX_NOTAS} caracteres`,
-      });
-    }
-    textoNotas = notas.trim() || null;
+  const textoNotas = validarTexto(notas, "Las notas");
+  if (textoNotas.error) {
+    return res.status(400).json({ error: textoNotas.error });
+  }
+
+  // Cuánto efectivo se deja en la caja (el resto se retira): es la base del día siguiente
+  const deja = aPesos(deja_en_caja);
+  if (!(deja >= 0 && deja <= MAX_PESOS)) {
+    return res.status(400).json({
+      error: "Indica cuánto dinero dejas en la caja (un valor entero en pesos, puede ser 0)",
+    });
+  }
+  if (deja > resultado.total) {
+    return res.status(400).json({
+      error: "No puedes dejar en la caja más dinero del que contaste",
+    });
   }
 
   const resumen = await obtenerResumenDeTurno(turno.id, req.headers.authorization);
 
   const esperado = efectivoEsperado(turno, resumen, incluyeBase);
   const contado = resultado.total;
+  const comprobantes = await resumenComprobantes(turno.id);
 
   const cerrado = await turnosModel.cerrarTurno(turno.id, {
     cerrado_por: nombreDe(req.usuario),
@@ -240,8 +387,12 @@ async function cerrarElTurno(req, res, turno) {
     efectivo_esperado: esperado,
     efectivo_contado: contado,
     diferencia: contado - esperado,
+    efectivo_deja: deja,
+    efectivo_retirado: contado - deja,
+    comprobantes_total: comprobantes.total,
+    comprobantes_cantidad: comprobantes.cantidad,
     conteo_cierre: resultado.conteo,
-    notas: textoNotas,
+    notas: textoNotas.texto,
   });
 
   if (!cerrado) {
@@ -297,6 +448,25 @@ router.get("/turnos", requireRol("ADMIN"), async (req, res) => {
     res.json(filas.map(darFormato));
   } catch (error) {
     responderError(res, error, "Error al consultar los turnos");
+  }
+});
+
+// Comprobantes de un turno: el ADMIN ve cualquiera; un cajero, solo los suyos
+router.get("/turnos/:id/comprobantes", async (req, res) => {
+  try {
+    const id = validarId(req.params.id);
+    if (!id) return res.status(400).json({ error: "Id de turno inválido" });
+
+    const turno = await turnosModel.getTurnoById(id);
+    if (!turno) return res.status(404).json({ error: "Turno no encontrado" });
+
+    if (req.usuario.rol !== "ADMIN" && String(turno.usuario_id) !== String(req.usuario.sub)) {
+      return res.status(403).json({ error: "No tienes permiso para ver este turno" });
+    }
+
+    res.json(await resumenComprobantes(turno.id));
+  } catch (error) {
+    responderError(res, error, "Error al consultar los comprobantes");
   }
 });
 

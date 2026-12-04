@@ -13,6 +13,8 @@ const conection = mysql.createPool({
 class TurnoAbiertoError extends Error {}
 
 const COLUMNAS = `id, usuario_id, usuario_nombre, base_efectivo, conteo_apertura,
+  base_esperada, diferencia_apertura, nota_apertura,
+  efectivo_deja, efectivo_retirado, comprobantes_total, comprobantes_cantidad,
   abierto_en, cerrado_en, estado, cerrado_por,
   facturas, total_ventas, total_propinas,
   ventas_efectivo, ventas_tarjeta, ventas_transferencia,
@@ -48,12 +50,41 @@ async function getTurnoById(id) {
   return filas[0] || null;
 }
 
-async function abrirTurno({ usuario_id, usuario_nombre, base, conteo }) {
+// El turno que se cerró más recientemente (de cualquier cajero): lo que dejó en la caja
+// es lo que debería haber al abrir el siguiente.
+async function getUltimoCierre() {
+  const [filas] = await conection.query(
+    `SELECT id, usuario_nombre, cerrado_en, efectivo_deja
+     FROM turnos WHERE estado = 'CERRADO'
+     ORDER BY cerrado_en DESC, id DESC LIMIT 1`,
+  );
+  return filas[0] || null;
+}
+
+async function abrirTurno({
+  usuario_id,
+  usuario_nombre,
+  base,
+  conteo,
+  base_esperada,
+  diferencia_apertura,
+  nota_apertura,
+}) {
   try {
     const [resultado] = await conection.query(
-      `INSERT INTO turnos (usuario_id, usuario_nombre, base_efectivo, conteo_apertura)
-       VALUES (?, ?, ?, ?)`,
-      [usuario_id, usuario_nombre, base, conteo ? JSON.stringify(conteo) : null],
+      `INSERT INTO turnos
+         (usuario_id, usuario_nombre, base_efectivo, conteo_apertura,
+          base_esperada, diferencia_apertura, nota_apertura)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [
+        usuario_id,
+        usuario_nombre,
+        base,
+        conteo ? JSON.stringify(conteo) : null,
+        base_esperada,
+        diferencia_apertura,
+        nota_apertura,
+      ],
     );
     return getTurnoById(resultado.insertId);
   } catch (error) {
@@ -104,6 +135,8 @@ async function cerrarTurno(id, datos) {
         facturas = ?, total_ventas = ?, total_propinas = ?,
         ventas_efectivo = ?, ventas_tarjeta = ?, ventas_transferencia = ?,
         incluye_base = ?, efectivo_esperado = ?, efectivo_contado = ?, diferencia = ?,
+        efectivo_deja = ?, efectivo_retirado = ?,
+        comprobantes_total = ?, comprobantes_cantidad = ?,
         conteo_cierre = ?, notas = ?
      WHERE id = ? AND estado = 'ABIERTO'`,
     [
@@ -118,6 +151,10 @@ async function cerrarTurno(id, datos) {
       datos.efectivo_esperado,
       datos.efectivo_contado,
       datos.diferencia,
+      datos.efectivo_deja,
+      datos.efectivo_retirado,
+      datos.comprobantes_total,
+      datos.comprobantes_cantidad,
       JSON.stringify(datos.conteo_cierre),
       datos.notas,
       id,
@@ -126,10 +163,40 @@ async function cerrarTurno(id, datos) {
   return resultado.affectedRows === 1;
 }
 
+// ---- Comprobantes de transferencia (el valor que el cajero va anotando en su turno) ----
+async function agregarComprobante(turno_id, valor) {
+  const [resultado] = await conection.query(
+    "INSERT INTO comprobantes (turno_id, valor) VALUES (?, ?)",
+    [turno_id, valor],
+  );
+  return resultado.insertId;
+}
+
+async function getComprobantes(turno_id) {
+  const [filas] = await conection.query(
+    "SELECT id, valor, creado_en FROM comprobantes WHERE turno_id = ? ORDER BY id",
+    [turno_id],
+  );
+  return filas;
+}
+
+// false si ese comprobante no existe o no es de ese turno
+async function borrarComprobante(turno_id, id) {
+  const [resultado] = await conection.query(
+    "DELETE FROM comprobantes WHERE id = ? AND turno_id = ?",
+    [id, turno_id],
+  );
+  return resultado.affectedRows === 1;
+}
+
 module.exports = {
   getFechaHoy,
   getTurnoAbierto,
   getTurnoById,
+  getUltimoCierre,
+  agregarComprobante,
+  getComprobantes,
+  borrarComprobante,
   abrirTurno,
   getTurnosDeUsuario,
   listarTurnos,

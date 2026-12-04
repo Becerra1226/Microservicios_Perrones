@@ -9,6 +9,8 @@ import {
   HeartHandshake,
   Receipt,
   Users,
+  CheckCircle2,
+  AlertCircle,
   X,
 } from "lucide-react";
 import { crearOrden, cancelarOrden, obtenerOrden } from "../API/ordenesApi";
@@ -25,6 +27,34 @@ import {
   limpiarVentaEnCurso,
 } from "../utils/pedido";
 import { guardarNotas } from "../utils/notasPedido";
+
+// Ventana centrada para avisar el resultado del cobro (reemplaza el alert del navegador)
+function Aviso({ exito, titulo, onCerrar, children }) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm">
+      <div
+        role="dialog"
+        aria-modal="true"
+        className="w-full max-w-sm rounded-2xl bg-white p-6 text-center shadow-2xl"
+      >
+        {exito ? (
+          <CheckCircle2 className="mx-auto h-14 w-14 text-emerald-500" />
+        ) : (
+          <AlertCircle className="mx-auto h-14 w-14 text-red-500" />
+        )}
+        <h3 className="mt-3 text-xl font-bold text-slate-900">{titulo}</h3>
+        <div className="mt-3 space-y-1 text-sm text-slate-600">{children}</div>
+        <button
+          autoFocus
+          onClick={onCerrar}
+          className="mt-6 w-full rounded-xl bg-slate-900 py-3 font-bold text-white hover:bg-slate-700 cursor-pointer"
+        >
+          {exito ? "Aceptar" : "Entendido"}
+        </button>
+      </div>
+    </div>
+  );
+}
 
 // La pantalla de cobro. Se usa de dos maneras:
 // - venta normal: el pedido viene del carrito (la orden se crea al cobrar)
@@ -49,7 +79,13 @@ function PasarelaPagoVista({
     (location.state?.subtotal ||
       Number(sessionStorage.getItem("subtotal_en_curso") || 0));
 
+  // Resultado del cobro para mostrar en la ventana: { tipo: "exito" | "error", ... }
+  const [resultado, setResultado] = useState(null);
+
   useEffect(() => {
+    // La venta ya se cerró (y su carrito se borró): no hay nada que guardar ni redirigir
+    if (resultado?.tipo === "exito") return;
+
     if (orden.length === 0) {
       navigate("/");
       return;
@@ -59,7 +95,7 @@ function PasarelaPagoVista({
 
     sessionStorage.setItem("orden_en_curso", JSON.stringify(orden));
     sessionStorage.setItem("subtotal_en_curso", subtotal.toString());
-  }, [orden, subtotal, navigate, ordenExistente]);
+  }, [orden, subtotal, navigate, ordenExistente, resultado]);
 
   const [confirmando, setConfirmando] = useState(false);
   const [tipoPropina, setTipoPropina] = useState("ninguna");
@@ -370,33 +406,72 @@ function PasarelaPagoVista({
         idempotencyKey,
       );
 
-      // 6. Preparar mensaje de éxito y finalizar
-      let mensajeExito = `¡Venta completada con éxito!\nOrden ID: ${ordenId}\nFactura Código: ${resultadoFactura.codigo}`;
-
-      if (devuelta > 0 && Number(pagos.efectivo) > 0) {
-        mensajeExito += `\n\nEntregar devuelta total en efectivo: $${devuelta.toLocaleString("es-CO")}`;
-      }
-
-      alert(mensajeExito);
-
+      // 6. Cerrar la venta y mostrar el resultado (al aceptar se vuelve a las mesas)
       if (!ordenExistente) limpiarVentaEnCurso();
       borrarIntento();
-      navigate("/");
+      setResultado({
+        tipo: "exito",
+        factura: resultadoFactura.codigo,
+        mesa,
+        total: granTotal,
+        devuelta: Number(pagos.efectivo) > 0 ? devuelta : 0,
+      });
     } catch (err) {
       // 409: la orden ya no se puede facturar (cancelada, ya pagada...): el próximo
       // intento debe empezar con una orden nueva. Con cualquier otro error se
       // conserva la orden para reintentar sobre la misma.
       if (err?.status === 409) borrarIntento();
-      alert(`Error al procesar la venta: ${err?.message || err}`);
+      setResultado({ tipo: "error", mensaje: err?.message || String(err) });
     } finally {
       setConfirmando(false);
     }
   };
 
+  if (resultado?.tipo === "exito") {
+    return (
+      <Aviso
+        exito
+        titulo="¡Venta completada!"
+        onCerrar={() => navigate("/")}
+      >
+        <p>
+          Factura{" "}
+          <span className="font-bold text-slate-900">{resultado.factura}</span>
+          {resultado.mesa !== null && ` · Mesa ${resultado.mesa}`}
+        </p>
+        <p>
+          Total cobrado{" "}
+          <span className="font-bold text-slate-900">
+            ${resultado.total.toLocaleString("es-CO")}
+          </span>
+        </p>
+        {resultado.devuelta > 0 && (
+          <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3">
+            <p className="text-xs font-semibold uppercase text-amber-700">
+              Entregar de devuelta
+            </p>
+            <p className="text-3xl font-black text-amber-800">
+              ${resultado.devuelta.toLocaleString("es-CO")}
+            </p>
+          </div>
+        )}
+      </Aviso>
+    );
+  }
+
   if (orden.length === 0) return null;
 
   return (
     <div className="h-full max-h-[calc(100vh-4rem)] bg-slate-50 flex flex-col animate-in fade-in duration-300 overflow-hidden relative">
+      {resultado?.tipo === "error" && (
+        <Aviso
+          exito={false}
+          titulo="No se pudo completar la venta"
+          onCerrar={() => setResultado(null)}
+        >
+          <p>{resultado.mensaje}</p>
+        </Aviso>
+      )}
       {/* MODAL ASISTENTE DE PAGOS MÚLTIPLES */}
       {mostrarMultiPago && (
         <div className="fixed inset-0 bg-slate-900/60 z-50 flex items-center justify-center p-4 backdrop-blur-sm animate-in fade-in">

@@ -39,13 +39,15 @@ function PasarelaPago() {
   const [valorPropinaPersonalizada, setValorPropinaPersonalizada] =
     useState("");
 
+  // En Colombia no hay centavos: la propina siempre es un valor entero en pesos
+  // (el MS de facturación rechaza propinas con decimales).
   const calcularPropina = () => {
     if (tipoPropina === "ninguna") return 0;
-    if (tipoPropina === "10%") return subtotal * 0.1;
+    if (tipoPropina === "10%") return Math.round(subtotal * 0.1);
     const valorCustom = Number(valorPropinaPersonalizada) || 0;
     if (tipoPropina === "otro_porcentaje")
-      return subtotal * (valorCustom / 100);
-    if (tipoPropina === "otro_fijo") return valorCustom;
+      return Math.round(subtotal * (valorCustom / 100));
+    if (tipoPropina === "otro_fijo") return Math.round(valorCustom);
     return 0;
   };
 

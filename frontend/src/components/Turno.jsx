@@ -4,7 +4,7 @@ import { obtenerTurnoActual, obtenerCuadre, obtenerMisTurnos } from "../API/turn
 import { obtenerMisVentas } from "../API/facturacionApi";
 import { formatoPesos, mensajeDe } from "../utils/formato";
 import { useTurno } from "../context/TurnoContext";
-import ResumenCierre from "./ResumenCierre";
+import DetalleTurnoCerrado from "./DetalleTurnoCerrado";
 import ResumenDeVentas from "./ResumenDeVentas";
 import DiferenciaCaja from "./DiferenciaCaja";
 import Modal from "./admin/Modal";
@@ -205,7 +205,12 @@ function Turno() {
 
       {cerrados.length > 0 && (
         <section className="space-y-3">
-          <h3 className="text-lg font-bold text-slate-900">Mis turnos recientes</h3>
+          <div>
+            <h3 className="text-lg font-bold text-slate-900">Mis turnos recientes</h3>
+            <p className="text-sm text-slate-500">
+              Toca un turno para ver su cuadre y todas sus ventas, por si algo no cuadra.
+            </p>
+          </div>
           <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
             <table className="w-full text-left text-sm">
               <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
@@ -240,8 +245,12 @@ function Turno() {
       )}
 
       {detalle && (
-        <Modal titulo="Detalle del turno" onCerrar={() => setDetalle(null)}>
-          <ResumenCierre turno={detalle} />
+        <Modal
+          titulo={`Turno del ${fechaCorta(detalle.abierto_en)}`}
+          ancho="max-w-4xl"
+          onCerrar={() => setDetalle(null)}
+        >
+          <DetalleTurnoCerrado turno={detalle} />
         </Modal>
       )}
     </div>

@@ -9,7 +9,8 @@ import { obtenerVentasDelTurno } from "../../API/facturacionApi";
 import { formatoPesos, mensajeDe, fechaLocal } from "../../utils/formato";
 import Modal from "./Modal";
 import FormularioCierre from "../FormularioCierre";
-import ResumenCierre from "../ResumenCierre";
+import DetalleTurnoCerrado from "../DetalleTurnoCerrado";
+import ResumenDeVentas from "../ResumenDeVentas";
 import DiferenciaCaja from "../DiferenciaCaja";
 
 const fechaCorta = (fecha) =>
@@ -87,59 +88,34 @@ function DetalleTurno({ turno, onCerrado }) {
     );
   }
 
+  // Un turno cerrado se revisa con las dos pestañas: cuadre del cierre y resumen de ventas
+  if (turno.estado === "CERRADO") {
+    return <DetalleTurnoCerrado turno={turno} ventas={ventas} comprobantes={comprobantes} />;
+  }
+
   return (
     <div className="space-y-4">
-      {turno.estado === "CERRADO" ? (
-        <ResumenCierre turno={turno} />
-      ) : (
-        <div className="space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/50 p-4 text-sm">
-          <p className="font-bold text-emerald-800">
-            Turno abierto de {turno.usuario_nombre} desde {fechaCorta(turno.abierto_en)}
-          </p>
-          <p className="text-slate-600">
-            Base {formatoPesos(turno.base_efectivo)} · Vendido hasta ahora{" "}
-            <span className="font-bold text-slate-900">{formatoPesos(ventas.total)}</span> (efectivo{" "}
-            {formatoPesos(ventas.por_metodo.EFECTIVO.total)}, tarjeta{" "}
-            {formatoPesos(ventas.por_metodo.TARJETA.total)}, transferencia{" "}
-            {formatoPesos(ventas.por_metodo.TRANSFERENCIA.total)}). Comprobantes anotados{" "}
-            {formatoPesos(comprobantes.total)} ({comprobantes.cantidad}).
-          </p>
-          <button
-            onClick={() => setCerrando(true)}
-            className="cursor-pointer rounded-lg bg-slate-900 px-4 py-2 font-bold text-white hover:bg-slate-700"
-          >
-            Cerrar este turno
-          </button>
-        </div>
-      )}
-
-      <div className="overflow-x-auto rounded-xl border border-slate-200">
-        <table className="w-full text-left text-sm">
-          <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
-            <tr>
-              <th className="px-4 py-2">Factura</th>
-              <th className="px-4 py-2">Hora</th>
-              <th className="px-4 py-2 text-right">Total</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {ventas.lista.length === 0 && (
-              <tr>
-                <td colSpan={3} className="px-4 py-6 text-center text-slate-400">
-                  Sin facturas en este turno
-                </td>
-              </tr>
-            )}
-            {ventas.lista.map((f) => (
-              <tr key={f.id}>
-                <td className="px-4 py-2 font-semibold">{f.codigo}</td>
-                <td className="px-4 py-2 text-slate-600">{fechaCorta(f.fecha_facturacion)}</td>
-                <td className="px-4 py-2 text-right font-bold">{formatoPesos(f.total)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+      <div className="space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/50 p-4 text-sm">
+        <p className="font-bold text-emerald-800">
+          Turno abierto de {turno.usuario_nombre} desde {fechaCorta(turno.abierto_en)}
+        </p>
+        <p className="text-slate-600">
+          Base {formatoPesos(turno.base_efectivo)} · Vendido hasta ahora{" "}
+          <span className="font-bold text-slate-900">{formatoPesos(ventas.total)}</span> (efectivo{" "}
+          {formatoPesos(ventas.por_metodo.EFECTIVO.total)}, tarjeta{" "}
+          {formatoPesos(ventas.por_metodo.TARJETA.total)}, transferencia{" "}
+          {formatoPesos(ventas.por_metodo.TRANSFERENCIA.total)}). Comprobantes anotados{" "}
+          {formatoPesos(comprobantes.total)} ({comprobantes.cantidad}).
+        </p>
+        <button
+          onClick={() => setCerrando(true)}
+          className="cursor-pointer rounded-lg bg-slate-900 px-4 py-2 font-bold text-white hover:bg-slate-700"
+        >
+          Cerrar este turno
+        </button>
       </div>
+
+      <ResumenDeVentas resumen={ventas} guiaDeCuadre />
     </div>
   );
 }
@@ -338,7 +314,7 @@ function AdminTurnos() {
       {seleccionado && (
         <Modal
           titulo={`Turno de ${seleccionado.usuario_nombre}`}
-          ancho="max-w-3xl"
+          ancho="max-w-4xl"
           onCerrar={() => setSeleccionado(null)}
         >
           <DetalleTurno

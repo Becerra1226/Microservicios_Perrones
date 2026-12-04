@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from "react";
-import { PackageCheck, Loader2, RefreshCw, Inbox, Clock } from "lucide-react";
+import { PackageCheck, Loader2, RefreshCw, Inbox, Clock, Ban } from "lucide-react";
+import ModalCancelarProducto from "./ModalCancelarProducto";
 import {
   obtenerOrdenes,
   obtenerOrden,
@@ -27,6 +28,8 @@ function Entregas() {
   const [error, setError] = useState("");
   const [confirmandoId, setConfirmandoId] = useState(null);
   const [entregandoId, setEntregandoId] = useState(null);
+  const [aCancelar, setACancelar] = useState(null); // { orden, linea } del producto que se quiere devolver
+  const [aviso, setAviso] = useState("");
   const [ahora, setAhora] = useState(() => Date.now());
 
   // El detalle de una orden no cambia: se pide una sola vez por orden
@@ -132,6 +135,12 @@ function Entregas() {
         </div>
       )}
 
+      {aviso && (
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+          {aviso}
+        </div>
+      )}
+
       {pedidos.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-24 text-slate-400 space-y-2">
           <Inbox className="w-12 h-12 opacity-30" />
@@ -190,11 +199,20 @@ function Entregas() {
                     </li>
                   ) : (
                     pedido.detalle.map((linea) => (
-                      <li key={linea.id} className="flex gap-2">
+                      <li key={linea.id} className="flex items-center gap-2">
                         <span className="font-semibold text-slate-900">
                           {linea.cantidad}×
                         </span>
-                        <span>{linea.nombre_producto}</span>
+                        <span className="flex-1">{linea.nombre_producto}</span>
+                        <button
+                          type="button"
+                          onClick={() => setACancelar({ orden: pedido, linea })}
+                          title="Devolver este producto (pide aprobación del administrador)"
+                          aria-label={`Devolver ${linea.nombre_producto}`}
+                          className="cursor-pointer rounded-md p-1 text-red-500 hover:bg-red-50"
+                        >
+                          <Ban className="h-4 w-4" />
+                        </button>
                       </li>
                     ))
                   )}
@@ -239,6 +257,18 @@ function Entregas() {
             );
           })}
         </div>
+      )}
+
+      {aCancelar && (
+        <ModalCancelarProducto
+          orden={aCancelar.orden}
+          linea={aCancelar.linea}
+          onHecho={(mensaje) => {
+            setAviso(mensaje);
+            setError("");
+          }}
+          onCerrar={() => setACancelar(null)}
+        />
       )}
     </div>
   );

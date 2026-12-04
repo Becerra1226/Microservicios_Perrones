@@ -25,6 +25,16 @@ export const obtenerCuadre = async () => {
   }
 };
 
+// Pedidos abiertos de todos los cajeros (impiden cerrar el turno): { total, pedidos }
+export const obtenerPedidosAbiertos = async () => {
+  try {
+    const { data } = await api.get("/turnos/pedidos-abiertos");
+    return data;
+  } catch (error) {
+    throw errorDeApi(error, "No se pudieron consultar los pedidos abiertos");
+  }
+};
+
 // Cuánto debería haber en la caja al abrir (lo que dejó el último cierre): { esperada, anterior }
 export const obtenerInfoApertura = async () => {
   try {

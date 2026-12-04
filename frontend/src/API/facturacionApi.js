@@ -45,6 +45,69 @@ export const obtenerVentasDelTurno = async (turnoId) => {
   }
 };
 
+// La factura de una orden: { id, codigo, orden_id, total, estado }
+export const obtenerFacturaDeOrden = async (ordenId) => {
+  try {
+    const response = await apiFacturacion.get(`/facturas/orden/${ordenId}`);
+    return response.data;
+  } catch (error) {
+    throw errorDeApi(error, "No se pudo consultar la factura de la orden");
+  }
+};
+
+// ---- Anulaciones, cambios de método de pago y devoluciones ----
+
+// cuerpo: { factura_id, tipo: ANULACION | CAMBIO_METODO | DEVOLUCION_PARCIAL, motivo,
+//           pagos?: [{ metodo_pago, valor }], items?: [{ detalle_id, cantidad }] }
+export const crearSolicitud = async (cuerpo) => {
+  try {
+    const response = await apiFacturacion.post("/solicitudes", cuerpo);
+    return response.data;
+  } catch (error) {
+    throw errorDeApi(error, "No se pudo enviar la solicitud");
+  }
+};
+
+// filtros: { estado, turno_id, factura_id, por_devolver: 1 }. El ADMIN ve todas; un cajero, las suyas
+export const listarSolicitudes = async (filtros = {}) => {
+  try {
+    const response = await apiFacturacion.get("/solicitudes", { params: filtros });
+    return response.data;
+  } catch (error) {
+    throw errorDeApi(error, "No se pudieron consultar las solicitudes");
+  }
+};
+
+// Solo ADMIN. cuerpo: { valor_devolver?, nota? }
+export const aprobarSolicitud = async (id, cuerpo = {}) => {
+  try {
+    const response = await apiFacturacion.post(`/solicitudes/${id}/aprobar`, cuerpo);
+    return response.data;
+  } catch (error) {
+    throw errorDeApi(error, "No se pudo aprobar la solicitud");
+  }
+};
+
+// Solo ADMIN. La nota (por qué se rechaza) es obligatoria
+export const rechazarSolicitud = async (id, nota) => {
+  try {
+    const response = await apiFacturacion.post(`/solicitudes/${id}/rechazar`, { nota });
+    return response.data;
+  } catch (error) {
+    throw errorDeApi(error, "No se pudo rechazar la solicitud");
+  }
+};
+
+// El cajero confirma que ya le dio el dinero al cliente. metodo: EFECTIVO | TARJETA | TRANSFERENCIA
+export const confirmarDevolucion = async (id, metodo_devolucion) => {
+  try {
+    const response = await apiFacturacion.post(`/solicitudes/${id}/devolver`, { metodo_devolucion });
+    return response.data;
+  } catch (error) {
+    throw errorDeApi(error, "No se pudo confirmar la devolución");
+  }
+};
+
 // Lo que cobró hoy quien tiene la sesión abierta
 export const obtenerMisVentas = async () => {
   try {

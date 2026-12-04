@@ -12,7 +12,9 @@ import {
   Undo2,
   Clock,
 } from "lucide-react";
-import { obtenerMesas, obtenerMesa, cambiarEstado } from "../API/ordenesApi";
+import { obtenerMesas, obtenerMesa, cambiarEstado, cancelarPedido } from "../API/ordenesApi";
+import ModalMotivo from "./ModalMotivo";
+import ModalCancelarProducto from "./ModalCancelarProducto";
 import { leerIntento, borrarIntento } from "../utils/ventaEnCurso";
 import { leerNotas, limpiarNotasViejas } from "../utils/notasPedido";
 
@@ -84,7 +86,9 @@ function Mesas() {
   const [detalle, setDetalle] = useState(null); // esa mesa con el detalle de su orden
   const [errorPanel, setErrorPanel] = useState("");
   const [trabajando, setTrabajando] = useState(false);
-  const [confirmandoCancelar, setConfirmandoCancelar] = useState(false);
+  const [confirmandoCancelar, setConfirmandoCancelar] = useState(false); // ventana "cancelar pedido" abierta
+  const [lineaACancelar, setLineaACancelar] = useState(null); // línea cuyo producto se quiere cancelar
+  const [aviso, setAviso] = useState(""); // resultado de la última cancelación
 
   // Para que una respuesta tardía no pise el panel de otra mesa
   const seleccionadaRef = useRef(null);
@@ -149,7 +153,9 @@ function Mesas() {
     setSeleccionada(mesa.numero);
     setDetalle(null);
     setErrorPanel("");
+    setAviso("");
     setConfirmandoCancelar(false);
+    setLineaACancelar(null);
     cargarDetalle(mesa.numero);
   };
 
@@ -158,7 +164,9 @@ function Mesas() {
     setSeleccionada(null);
     setDetalle(null);
     setErrorPanel("");
+    setAviso("");
     setConfirmandoCancelar(false);
+    setLineaACancelar(null);
   };
 
   // Ejecuta una acción del panel y refresca todo (si falla, muestra el motivo)
@@ -180,12 +188,15 @@ function Mesas() {
 
   const cambiar = (estado) => ejecutar(() => cambiarEstado(orden.id, estado));
 
-  const cancelar = () =>
-    ejecutar(async () => {
-      await cambiarEstado(orden.id, "CANCELADA");
-      // Si esa orden era un cobro a medias, ya no hay nada que reintentar
-      if (leerIntento()?.ordenId === orden.id) borrarIntento();
-    });
+  // Cancela el pedido completo con su motivo (lo ve el administrador). Si falla, el error
+  // se muestra dentro de la ventana del motivo.
+  const cancelar = async ({ motivo }) => {
+    await cancelarPedido(orden.id, motivo);
+    // Si esa orden era un cobro a medias, ya no hay nada que reintentar
+    if (leerIntento()?.ordenId === orden.id) borrarIntento();
+    setAviso("Pedido cancelado. El motivo quedó guardado para el administrador.");
+    await refrescar();
+  };
 
   const tomarPedido = () =>
     navigate("/pedido", { state: { mesa: detalle.numero } });
@@ -325,6 +336,11 @@ function Mesas() {
                   {errorPanel}
                 </div>
               )}
+              {aviso && (
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
+                  {aviso}
+                </div>
+              )}
 
               {!detalle ? (
                 <div className="flex justify-center py-10 text-slate-400">
@@ -396,8 +412,22 @@ function Mesas() {
                                   </span>{" "}
                                   {linea.nombre_producto}
                                 </span>
-                                <span className="text-slate-500">
+                                <span className="flex items-center gap-2 text-slate-500">
                                   {formatoPesos(linea.subtotal)}
+                                  <button
+                                    type="button"
+                                    onClick={() => setLineaACancelar(linea)}
+                                    disabled={trabajando}
+                                    title={
+                                      orden.estado_pago === "PAGADA"
+                                        ? "Devolver este producto (pide aprobación)"
+                                        : "Cancelar este producto"
+                                    }
+                                    aria-label={`Cancelar ${linea.nombre_producto}`}
+                                    className="cursor-pointer rounded-md p-1 text-red-500 hover:bg-red-50 disabled:opacity-50"
+                                  >
+                                    <Ban className="h-4 w-4" />
+                                  </button>
                                 </span>
                               </li>
                             ))}
@@ -510,26 +540,10 @@ function Mesas() {
                       {!pagada &&
                         (orden.rondas > 1 ? (
                           <p className="text-xs text-slate-500 text-center">
-                            Tiene varias tandas: ya no se puede cancelar
-                            completo.
+                            Tiene varias tandas: el pedido completo ya no se
+                            cancela. Cancela producto por producto con el
+                            botón rojo de cada línea.
                           </p>
-                        ) : confirmandoCancelar ? (
-                          <div className="flex gap-2">
-                            <button
-                              onClick={cancelar}
-                              disabled={trabajando}
-                              className="flex-1 rounded-xl bg-red-600 py-2.5 text-sm font-bold text-white hover:bg-red-700 disabled:opacity-60 cursor-pointer"
-                            >
-                              Sí, cancelar pedido
-                            </button>
-                            <button
-                              onClick={() => setConfirmandoCancelar(false)}
-                              disabled={trabajando}
-                              className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
-                            >
-                              No
-                            </button>
-                          </div>
                         ) : (
                           <button
                             onClick={() => setConfirmandoCancelar(true)}
@@ -548,6 +562,29 @@ function Mesas() {
           </aside>
           </div>
         </>
+      )}
+
+      {confirmandoCancelar && orden && (
+        <ModalMotivo
+          titulo="Cancelar pedido"
+          descripcion={`Vas a cancelar todo el pedido ${orden.codigo}${detalle?.numero ? ` de la mesa ${detalle.numero}` : ""}. No se cobra y la mesa queda libre.`}
+          textoBoton="Cancelar pedido"
+          placeholder="Por ejemplo: el cliente se fue sin pedir"
+          onConfirmar={cancelar}
+          onCerrar={() => setConfirmandoCancelar(false)}
+        />
+      )}
+
+      {lineaACancelar && orden && (
+        <ModalCancelarProducto
+          orden={orden}
+          linea={lineaACancelar}
+          onHecho={async (mensaje) => {
+            setAviso(mensaje);
+            await refrescar();
+          }}
+          onCerrar={() => setLineaACancelar(null)}
+        />
       )}
     </div>
   );

@@ -15,13 +15,58 @@ export const crearOrden = async (datosOrden) => {
   }
 };
 
-// Cancela una orden que quedó sin cobrar. Si ya no se puede (por ejemplo, ya está
+// Cancela una orden que quedó sin cobrar, de forma automática (el pedido cambió antes
+// de cobrar). Siempre queda un motivo guardado. Si ya no se puede (por ejemplo, ya está
 // pagada) el backend responde 409 y se ignora: no es un error para el cajero.
 export const cancelarOrden = async (id) => {
   try {
-    await api.patch(`/ordenes/${id}/estado`, { estado: 'CANCELADA' });
+    await api.patch(`/ordenes/${id}/estado`, {
+      estado: 'CANCELADA',
+      motivo: 'El pedido cambió antes de cobrar (cancelación automática)',
+    });
   } catch {
     // nada que hacer
+  }
+};
+
+// Errores del servidor como Error con el mensaje y el código HTTP
+const errorDe = (error, mensaje) =>
+  Object.assign(new Error(error.response?.data?.error || mensaje), {
+    status: error.response?.status,
+  });
+
+// Cancela un pedido completo que todavía no se cobró. El motivo es obligatorio
+// (5 a 255 letras) y el administrador lo puede ver después.
+export const cancelarPedido = async (id, motivo) => {
+  try {
+    await api.patch(`/ordenes/${id}/estado`, { estado: 'CANCELADA', motivo });
+  } catch (error) {
+    throw errorDe(error, 'No se pudo cancelar el pedido');
+  }
+};
+
+// Cancela un producto (o parte de sus unidades) de un pedido sin cobrar, aunque ya esté
+// entregado. Con motivo obligatorio. Devuelve { total, cancelado, orden_cancelada, ... }
+export const cancelarProducto = async (ordenId, { detalle_id, cantidad, motivo }) => {
+  try {
+    const respuesta = await api.post(`/ordenes/${ordenId}/cancelar-producto`, {
+      detalle_id,
+      cantidad,
+      motivo,
+    });
+    return respuesta.data;
+  } catch (error) {
+    throw errorDe(error, 'No se pudo cancelar el producto');
+  }
+};
+
+// Cancelaciones con su motivo (solo ADMIN). filtros: { desde, hasta, orden_id, tipo }
+export const obtenerCancelaciones = async (filtros = {}) => {
+  try {
+    const respuesta = await api.get('/cancelaciones', { params: filtros });
+    return respuesta.data;
+  } catch (error) {
+    throw errorDe(error, 'No se pudieron consultar las cancelaciones');
   }
 };
 

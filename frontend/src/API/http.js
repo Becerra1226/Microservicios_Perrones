@@ -48,8 +48,11 @@ export const obtenerUsuarioSesion = () => {
 };
 
 // Convierte un error de axios en un Error con el mensaje del servidor
-// (o el mensaje por defecto) y el código HTTP en .status
+// (o el mensaje por defecto) y el código HTTP en .status. Si el servidor manda un
+// código propio (.codigo) o una lista de pedidos (.pedidos, al cerrar el turno), también se conservan.
 export const errorDeApi = (error, mensajePorDefecto) =>
   Object.assign(new Error(error.response?.data?.error || mensajePorDefecto), {
     status: error.response?.status,
+    codigo: error.response?.data?.codigo,
+    pedidos: error.response?.data?.pedidos,
   });

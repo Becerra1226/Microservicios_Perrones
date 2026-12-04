@@ -57,6 +57,10 @@ function darFormato(fila) {
     comprobantes_total: numero(fila.comprobantes_total),
     comprobantes_cantidad: numero(fila.comprobantes_cantidad),
     datafono_total: numero(fila.datafono_total),
+    devoluciones_efectivo: numero(fila.devoluciones_efectivo),
+    devoluciones_tarjeta: numero(fila.devoluciones_tarjeta),
+    devoluciones_transferencia: numero(fila.devoluciones_transferencia),
+    solicitudes_pendientes: numero(fila.solicitudes_pendientes),
     conteo_cierre: json(fila.conteo_cierre),
     notas: fila.notas,
   };
@@ -83,10 +87,16 @@ async function obtenerResumenDeTurno(turno_id, authorization) {
   }
 }
 
-// Lo que debería haber en la caja: las ventas en efectivo, más la base si el conteo la incluye
+// Dinero devuelto a clientes en este turno, por método (anulaciones y devoluciones ya confirmadas)
+const devuelto = (resumen, metodo) =>
+  Number(resumen.devoluciones?.por_metodo?.[metodo]?.total || 0);
+
+// Lo que debería haber en la caja: las ventas en efectivo, más la base si el conteo la incluye,
+// menos el efectivo que se devolvió a clientes durante el turno
 const efectivoEsperado = (turno, resumen, incluyeBase) =>
   Number(resumen.por_metodo?.EFECTIVO?.total || 0) +
-  (incluyeBase ? Number(turno.base_efectivo) : 0);
+  (incluyeBase ? Number(turno.base_efectivo) : 0) -
+  devuelto(resumen, "EFECTIVO");
 
 // Lo que dejó en la caja el último turno cerrado (esa es la base que debería haber al abrir)
 async function infoApertura() {
@@ -424,6 +434,10 @@ async function cerrarElTurno(req, res, turno) {
     comprobantes_total: comprobantes.total,
     comprobantes_cantidad: comprobantes.cantidad,
     datafono_total: datafono.total,
+    devoluciones_efectivo: devuelto(resumen, "EFECTIVO"),
+    devoluciones_tarjeta: devuelto(resumen, "TARJETA"),
+    devoluciones_transferencia: devuelto(resumen, "TRANSFERENCIA"),
+    solicitudes_pendientes: Number(resumen.solicitudes_pendientes || 0),
     conteo_cierre: resultado.conteo,
     notas: textoNotas.texto,
   });

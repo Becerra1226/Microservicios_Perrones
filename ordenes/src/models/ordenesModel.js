@@ -399,8 +399,27 @@ async function revertirPago(id) {
     `
         UPDATE ordenes
         SET estado_pago = 'PENDIENTE'
-        WHERE id = ? AND estado_pago = 'PAGADA'
+        WHERE id = ? AND estado_pago = 'PAGADA' AND estado <> 'CANCELADA'
           AND (paga_al_final = 1 OR estado IN ('PENDIENTE', 'LISTA'))
+    `,
+    [id],
+  );
+
+  return result[0].affectedRows;
+}
+
+// =========================================
+// Anular una orden ya pagada
+// =========================================
+// Lo usa facturación cuando el admin aprueba anular una venta. La orden queda CANCELADA
+// (con eso se libera la mesa) pero conserva estado_pago = PAGADA: así se distingue de una
+// orden cancelada antes de cobrarse (esa quedó PENDIENTE) y nadie vuelve a cobrarla.
+async function anularPagada(id) {
+  const result = await conection.query(
+    `
+        UPDATE ordenes
+        SET estado = 'CANCELADA'
+        WHERE id = ? AND estado_pago = 'PAGADA' AND estado <> 'CANCELADA'
     `,
     [id],
   );
@@ -435,6 +454,7 @@ module.exports = {
   cambiarEstado,
   marcarPagada,
   revertirPago,
+  anularPagada,
   deleteOrden,
   esDuplicado,
   MesaOcupadaError,

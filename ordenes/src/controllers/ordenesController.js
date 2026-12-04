@@ -645,6 +645,57 @@ router.patch("/ordenes/:id/estado", async (req, res) => {
   }
 });
 
+// Anula una orden YA PAGADA (solo ADMIN; lo llama el MS Facturación cuando el admin aprueba
+// una anulación). Queda CANCELADA y sigue PAGADA. Si ya estaba anulada responde bien, para
+// poder reintentar. Una orden sin pagar no se anula: se cancela con PATCH /ordenes/:id/estado.
+router.post("/ordenes/:id/anular", requireRol("ADMIN"), async (req, res) => {
+  try {
+    const id = idValido(req.params.id);
+
+    if (!id) {
+      return res.status(400).json({
+        error: "Id de orden inválido",
+      });
+    }
+
+    const ordenes = await ordenesModel.getOrdenById(id);
+
+    if (!ordenes || ordenes.length === 0) {
+      return res.status(404).json({
+        error: "Orden no encontrada",
+      });
+    }
+
+    const orden = ordenes[0];
+
+    if (orden.estado === "CANCELADA" && orden.estado_pago === "PAGADA") {
+      return res.json({ mensaje: "La orden ya estaba anulada", ya_anulada: true });
+    }
+
+    if (orden.estado_pago !== "PAGADA") {
+      return res.status(409).json({
+        error: "Solo se puede anular una orden pagada; las demás se cancelan",
+      });
+    }
+
+    const filas = await ordenesModel.anularPagada(id);
+
+    if (filas === 0) {
+      return res.status(409).json({
+        error: "La orden cambió mientras se anulaba, consúltala de nuevo",
+      });
+    }
+
+    res.json({ mensaje: "Orden anulada correctamente" });
+  } catch (error) {
+    console.error(error);
+
+    res.status(500).json({
+      error: "Error al anular la orden",
+    });
+  }
+});
+
 // Lo usa el MS Facturación al emitir (PAGADA) o al deshacer (PENDIENTE) una factura.
 // Al marcar PAGADA puede enviar el subtotal que cobró: si la orden ya cambió
 // (por ejemplo, le agregaron productos), el cobro se rechaza.

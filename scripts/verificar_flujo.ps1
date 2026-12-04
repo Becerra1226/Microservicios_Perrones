@@ -901,7 +901,7 @@ if (($la.Status -eq 200) -and $la.Data.token) {
         Check "cajero: ver la lista de cancelaciones -> 403" ((Invoke-Api "GET" "$OrdenesUrl/cancelaciones" $null $ta2 $null).Status -eq 403)
         $lc = Invoke-Api "GET" "$OrdenesUrl/cancelaciones?orden_id=$ordE" $null $token $null
         $lc1 = @($lc.Data)[0]
-        Check "el ADMIN ve la cancelacion con su motivo, el producto y quien la hizo" (($lc.Status -eq 200) -and (@($lc.Data).Count -eq 1) -and ($lc1.tipo -eq "PRODUCTO") -and ($lc1.motivo -like "*pelo*") -and ([int64]$lc1.valor -eq $precio) -and ($lc1.usuario_nombre -like "*Anulaciones*")) ("estado " + $lc.Status + " " + $lc.Text)
+        Check "el ADMIN ve la cancelacion con su motivo, el producto y quien la hizo" (($lc.Status -eq 200) -and (@($lc.Data).Count -eq 1) -and ($lc1.tipo -eq "PRODUCTO") -and ($lc1.motivo -like "*pelo*") -and ([int64]$lc1.valor -eq $precio) -and ($lc1.usuario_nombre -eq "Prueba")) ("estado " + $lc.Status + " " + $lc.Text)
         Check "filtro de cancelaciones con tipo inventado -> 400" ((Invoke-Api "GET" "$OrdenesUrl/cancelaciones?tipo=XX" $null $token $null).Status -eq 400)
         $cr = Invoke-Api "POST" $cpUrl @{ detalle_id = [int64]$detE.id; motivo = "Prueba: se cancela todo lo que quedaba" } $ta2 $null
         Check "cancelar lo que quedaba (sin cantidad) -> la orden queda CANCELADA y en 0" (($cr.Status -eq 200) -and $cr.Data.orden_cancelada -and ((Obtener-Orden $ta2 $ordE).Data.estado -eq "CANCELADA") -and ([int64](Obtener-Orden $ta2 $ordE).Data.subtotal -eq 0)) ("estado " + $cr.Status + " " + $cr.Text)

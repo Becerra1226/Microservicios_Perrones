@@ -1,4 +1,4 @@
-
+SET NAMES utf8mb4;
 CREATE DATABASE IF NOT EXISTS `usuarios`;
 USE `usuarios`;
 SET FOREIGN_KEY_CHECKS=0;

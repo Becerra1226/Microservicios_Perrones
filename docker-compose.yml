@@ -71,6 +71,27 @@ services:
       - mysql-server # <-- Añadido
       - productos
 
+  turnos:
+    image: ms-turnos
+    build: ./turnos
+    container_name: ms-turnos
+    ports:
+      - "3005:3005"
+    environment:
+      DB_HOST: mysql-server
+      DB_PORT: 3306
+      DB_USER: root
+      DB_PASSWORD:
+      DB_NAME: turnos
+      PORT: 3005
+      TZ: America/Bogota
+      JWT_SECRET: ${JWT_SECRET:?Falta JWT_SECRET, copia .env.example a .env y completa el valor}
+      # Turnos consulta a Facturacion al cerrar (por HTTP, al momento de usarse). Facturacion
+      # consulta a Turnos al cobrar: por eso solo Facturacion lo declara en depends_on (sin ciclo).
+      FACTURACION_URL: http://facturacion:3004
+    depends_on:
+      - mysql-server
+
   facturacion:
     image: ms-facturacion
     build: ./facturacion
@@ -87,9 +108,11 @@ services:
       TZ: America/Bogota
       JWT_SECRET: ${JWT_SECRET:?Falta JWT_SECRET, copia .env.example a .env y completa el valor}
       ORDENES_URL: http://ordenes:3002
+      TURNOS_URL: http://turnos:3005
     depends_on:
       - mysql-server # <-- Añadido
       - ordenes
+      - turnos
 
   frontend:
     image: frontend-perrones
@@ -102,6 +125,7 @@ services:
       - usuarios
       - ordenes
       - facturacion
+      - turnos
 
 # --- VOLUMEN PARA LA BASE DE DATOS ---
 volumes:

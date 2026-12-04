@@ -1,0 +1,34 @@
+-- Base de datos del MS Turnos (abrir y cerrar caja).
+-- Un cajero solo puede tener UN turno abierto a la vez (indice unico uq_un_turno_abierto).
+SET NAMES utf8mb4;
+CREATE DATABASE IF NOT EXISTS `turnos`;
+USE `turnos`;
+
+CREATE TABLE IF NOT EXISTS `turnos` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `usuario_id` bigint(20) NOT NULL,
+  `usuario_nombre` varchar(100) NOT NULL,
+  `estado` enum('ABIERTO','CERRADO') NOT NULL DEFAULT 'ABIERTO',
+  `base_efectivo` decimal(10,2) NOT NULL DEFAULT 0.00,
+  `conteo_apertura` json DEFAULT NULL,
+  `abierto_en` timestamp NOT NULL DEFAULT current_timestamp(),
+  `cerrado_en` timestamp NULL DEFAULT NULL,
+  `cerrado_por` varchar(100) DEFAULT NULL,
+  `facturas` int(11) DEFAULT NULL,
+  `total_ventas` decimal(12,2) DEFAULT NULL,
+  `total_propinas` decimal(12,2) DEFAULT NULL,
+  `ventas_efectivo` decimal(12,2) DEFAULT NULL,
+  `ventas_tarjeta` decimal(12,2) DEFAULT NULL,
+  `ventas_transferencia` decimal(12,2) DEFAULT NULL,
+  `incluye_base` tinyint(1) DEFAULT NULL,
+  `efectivo_esperado` decimal(12,2) DEFAULT NULL,
+  `efectivo_contado` decimal(12,2) DEFAULT NULL,
+  `diferencia` decimal(12,2) DEFAULT NULL,
+  `conteo_cierre` json DEFAULT NULL,
+  `notas` varchar(255) DEFAULT NULL,
+  `turno_abierto_de` bigint(20) GENERATED ALWAYS AS (if(`estado` = 'ABIERTO', `usuario_id`, NULL)) STORED,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_un_turno_abierto` (`turno_abierto_de`),
+  KEY `idx_turno_usuario` (`usuario_id`),
+  KEY `idx_turno_abierto_en` (`abierto_en`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;

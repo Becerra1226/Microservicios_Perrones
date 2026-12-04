@@ -9,13 +9,17 @@ CREATE TABLE `facturas` (
   `id` bigint(20) NOT NULL AUTO_INCREMENT,
   `codigo` varchar(20) NOT NULL,
   `orden_id` bigint(20) NOT NULL,
+  `turno_id` bigint(20) DEFAULT NULL,
+  `usuario_id` bigint(20) DEFAULT NULL,
   `subtotal` decimal(10,2) NOT NULL,
   `propina` decimal(10,2) DEFAULT 0.00,
   `total` decimal(10,2) NOT NULL,
   `fecha_facturacion` timestamp NOT NULL DEFAULT current_timestamp(),
   PRIMARY KEY (`id`),
   UNIQUE KEY `unique_orden` (`orden_id`),
-  UNIQUE KEY `codigo` (`codigo`)
+  UNIQUE KEY `codigo` (`codigo`),
+  KEY `idx_factura_turno` (`turno_id`),
+  KEY `idx_factura_usuario_fecha` (`usuario_id`, `fecha_facturacion`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 DROP TABLE IF EXISTS `idempotency_keys`;

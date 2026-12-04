@@ -100,23 +100,37 @@ WHERE estado = 'ABIERTO'
 GROUP BY usuario_id
 HAVING COUNT(*) > 1;
 
-SELECT '16. (informativo) Facturas sin turno (las anteriores a la migracion 004 no lo tienen)' AS revision;
+SELECT '16. Turnos cerrados donde lo que se deja + lo que se retira no es lo contado' AS revision;
+SELECT id, usuario_nombre, efectivo_contado, efectivo_deja, efectivo_retirado
+FROM turnos.turnos
+WHERE estado = 'CERRADO' AND efectivo_deja IS NOT NULL
+  AND efectivo_deja + efectivo_retirado <> efectivo_contado;
+
+SELECT '17. Turnos cerrados cuyos comprobantes guardados no coinciden con la tabla de comprobantes' AS revision;
+SELECT t.id, t.usuario_nombre, t.comprobantes_total AS total_guardado, COALESCE(SUM(c.valor), 0) AS total_tabla
+FROM turnos.turnos t
+LEFT JOIN turnos.comprobantes c ON c.turno_id = t.id
+WHERE t.estado = 'CERRADO' AND t.comprobantes_total IS NOT NULL
+GROUP BY t.id, t.usuario_nombre, t.comprobantes_total
+HAVING t.comprobantes_total <> COALESCE(SUM(c.valor), 0);
+
+SELECT '18. (informativo) Facturas sin turno (las anteriores a la migracion 004 no lo tienen)' AS revision;
 SELECT COUNT(*) AS facturas_sin_turno
 FROM facturacion.facturas
 WHERE turno_id IS NULL;
 
-SELECT '17. (informativo) Turnos abiertos ahora' AS revision;
+SELECT '19. (informativo) Turnos abiertos ahora' AS revision;
 SELECT id, usuario_nombre, base_efectivo, abierto_en
 FROM turnos.turnos
 WHERE estado = 'ABIERTO';
 
-SELECT '18. (informativo) Ordenes por estado' AS revision;
+SELECT '20. (informativo) Ordenes por estado' AS revision;
 SELECT estado, estado_pago, COUNT(*) AS cantidad
 FROM ordenes.ordenes
 GROUP BY estado, estado_pago
 ORDER BY estado, estado_pago;
 
-SELECT '19. (informativo) Mesas ocupadas ahora' AS revision;
+SELECT '21. (informativo) Mesas ocupadas ahora' AS revision;
 SELECT m.numero, o.codigo, o.estado, o.estado_pago, o.paga_al_final, o.total
 FROM ordenes.mesas m
 JOIN ordenes.ordenes o ON o.mesa_activa = m.numero

@@ -182,7 +182,7 @@ if ($ta.Status -ne 200) {
   exit 1
 }
 if ($null -eq $ta.Data.turno) {
-  $to = Invoke-Api "POST" "$TurnosUrl/turnos/abrir" @{ base_efectivo = 100000 } $token $null
+  $to = Invoke-Api "POST" "$TurnosUrl/turnos/abrir" @{ base_efectivo = 100000; nota = "turno de prueba (verificar_flujo)" } $token $null
   if ($to.Status -ne 201) { Write-Host ("  No se pudo abrir un turno para la prueba: " + $to.Text) -ForegroundColor Red; exit 1 }
   $script:turnoPropio = $true
   $script:turnosCreados += [int64]$to.Data.turno.id
@@ -531,6 +531,7 @@ if (($lt.Status -eq 200) -and $lt.Data.token) {
     Check "la orden sigue sin pagar" ((Obtener-Orden $tt $otId).Data.estado_pago -eq "PENDIENTE")
     Check "sin turno: cerrar turno -> 404" ((Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{} } $tt $null).Status -eq 404)
     Check "sin turno: ver el cuadre -> 404" ((Invoke-Api "GET" "$TurnosUrl/turnos/actual/cuadre" $null $tt $null).Status -eq 404)
+    Check "sin turno: anotar un comprobante -> 404" ((Invoke-Api "POST" "$TurnosUrl/turnos/actual/comprobantes" @{ valor = 1000 } $tt $null).Status -eq 404)
 
     # --- abrir turno: validaciones ---
     Check "abrir sin base -> 400" ((Invoke-Api "POST" "$TurnosUrl/turnos/abrir" @{} $tt $null).Status -eq 400)
@@ -542,7 +543,7 @@ if (($lt.Status -eq 200) -and $lt.Data.token) {
     Check "los rechazos no abrieron ningun turno" ($null -eq (Invoke-Api "GET" "$TurnosUrl/turnos/actual" $null $tt $null).Data.turno)
 
     # --- abrir turno contando billetes: 50.000 + 2 x 20.000 + 3 x 500 = 91.500 ---
-    $ab = Invoke-Api "POST" "$TurnosUrl/turnos/abrir" @{ conteo = @{ "50000" = 1; "20000" = 2; "500" = 3 } } $tt $null
+    $ab = Invoke-Api "POST" "$TurnosUrl/turnos/abrir" @{ conteo = @{ "50000" = 1; "20000" = 2; "500" = 3 }; nota = "prueba automatica" } $tt $null
     Check "abrir turno contando billetes y monedas -> 201" ($ab.Status -eq 201) ("estado " + $ab.Status + " " + $ab.Text)
     if ($ab.Status -eq 201) {
       $turnoId = [int64]$ab.Data.turno.id
@@ -559,12 +560,31 @@ if (($lt.Status -eq 200) -and $lt.Data.token) {
       if ($ot2.Status -eq 201) { $f2 = Facturar $tt ([int64]$ot2.Data.orden_id) @(@{ metodo_pago = "TARJETA"; valor = $precio }) 0 $null }
       Check "con turno: cobrar con tarjeta -> 201" (($null -ne $f2) -and ($f2.Status -eq 201)) ("estado " + $f2.Status + " " + $f2.Text)
 
+      # --- comprobantes de transferencia: se anota el valor y se suma ---
+      Check "comprobante en 0 -> 400" ((Invoke-Api "POST" "$TurnosUrl/turnos/actual/comprobantes" @{ valor = 0 } $tt $null).Status -eq 400)
+      Check "comprobante con decimales -> 400" ((Invoke-Api "POST" "$TurnosUrl/turnos/actual/comprobantes" @{ valor = 10.5 } $tt $null).Status -eq 400)
+      Check "comprobante sin valor -> 400" ((Invoke-Api "POST" "$TurnosUrl/turnos/actual/comprobantes" @{} $tt $null).Status -eq 400)
+      $c1 = Invoke-Api "POST" "$TurnosUrl/turnos/actual/comprobantes" @{ valor = 20000 } $tt $null
+      Check "anotar comprobante de 20000 -> 201" (($c1.Status -eq 201) -and ([int64]$c1.Data.total -eq 20000)) ("estado " + $c1.Status + " " + $c1.Text)
+      $c2 = Invoke-Api "POST" "$TurnosUrl/turnos/actual/comprobantes" @{ valor = 5000 } $tt $null
+      $c3 = Invoke-Api "POST" "$TurnosUrl/turnos/actual/comprobantes" @{ valor = 1000 } $tt $null
+      Check "se van sumando: 3 comprobantes = 26000" (($c3.Status -eq 201) -and ([int]$c3.Data.cantidad -eq 3) -and ([int64]$c3.Data.total -eq 26000))
+      $idQuitar = [int64](@($c3.Data.lista) | Select-Object -Last 1).id
+      $c4 = Invoke-Api "DELETE" "$TurnosUrl/turnos/actual/comprobantes/$idQuitar" $null $tt $null
+      Check "borrar un comprobante -> quedan 2 que suman 25000" (($c4.Status -eq 200) -and ([int]$c4.Data.cantidad -eq 2) -and ([int64]$c4.Data.total -eq 25000)) ("estado " + $c4.Status + " " + $c4.Text)
+      Check "borrar uno que no existe -> 404" ((Invoke-Api "DELETE" "$TurnosUrl/turnos/actual/comprobantes/99999999" $null $tt $null).Status -eq 404)
+      Check "ADMIN ve los comprobantes del turno -> 2" ([int](Invoke-Api "GET" "$TurnosUrl/turnos/$turnoId/comprobantes" $null $token $null).Data.cantidad -eq 2)
+      if ($adminTurno) {
+        Check "cajero: ver comprobantes de otro turno -> 403" ((Invoke-Api "GET" "$TurnosUrl/turnos/$([int64]$adminTurno.id)/comprobantes" $null $tt $null).Status -eq 403)
+      }
+
       # --- cuadre en vivo y ventas del turno ---
       $cu = Invoke-Api "GET" "$TurnosUrl/turnos/actual/cuadre" $null $tt $null
       Check "cuadre -> 200 con 2 facturas" (($cu.Status -eq 200) -and ([int]$cu.Data.resumen.facturas -eq 2)) ("estado " + $cu.Status + " " + $cu.Text)
       Check "cuadre: efectivo y tarjeta del turno" (([int64]$cu.Data.resumen.por_metodo.EFECTIVO.total -eq $precio) -and ([int64]$cu.Data.resumen.por_metodo.TARJETA.total -eq $precio))
       Check "cuadre: esperado con base = base + efectivo" ([int64]$cu.Data.esperado_con_base -eq (91500 + $precio))
       Check "cuadre: esperado sin base = solo efectivo" ([int64]$cu.Data.esperado_sin_base -eq $precio)
+      Check "cuadre: trae los comprobantes anotados (25000)" ([int64]$cu.Data.comprobantes.total -eq 25000)
       $vt = Invoke-Api "GET" "$FacturacionUrl/reportes/turno/$turnoId" $null $tt $null
       Check "el cajero ve las ventas de su turno (2 facturas)" (($vt.Status -eq 200) -and ([int]$vt.Data.facturas -eq 2) -and ([int64]$vt.Data.total -eq (2 * $precio)))
       Check "el ADMIN ve las ventas de ese turno" ([int]((Invoke-Api "GET" "$FacturacionUrl/reportes/turno/$turnoId" $null $token $null).Data.facturas) -eq 2)
@@ -590,9 +610,14 @@ if (($lt.Status -eq 200) -and $lt.Data.token) {
       Check "incluye_base que no es verdadero/falso -> 400" ((Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{}; incluye_base = "si" } $tt $null).Status -eq 400)
       Check "los rechazos no cerraron el turno" ($null -ne (Invoke-Api "GET" "$TurnosUrl/turnos/actual" $null $tt $null).Data.turno)
 
-      # --- cerrar con conteo: 1 billete de 100.000 contra lo esperado (con base) ---
+      Check "cerrar sin decir cuanto se deja en caja -> 400" ((Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{ "100000" = 1 }; incluye_base = $true } $tt $null).Status -eq 400)
+      Check "dejar mas de lo contado -> 400" ((Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{ "100000" = 1 }; deja_en_caja = 100001 } $tt $null).Status -eq 400)
+      Check "dejar un valor con decimales -> 400" ((Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{ "100000" = 1 }; deja_en_caja = 100.5 } $tt $null).Status -eq 400)
+      Check "los rechazos de deja_en_caja no cerraron el turno" ($null -ne (Invoke-Api "GET" "$TurnosUrl/turnos/actual" $null $tt $null).Data.turno)
+
+      # --- cerrar con conteo: 1 billete de 100.000 contra lo esperado (con base), dejando 50.000 ---
       $esperado = 91500 + $precio
-      $ci = Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{ "100000" = 1 }; incluye_base = $true; notas = "prueba automatica" } $tt $null
+      $ci = Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{ "100000" = 1 }; incluye_base = $true; deja_en_caja = 50000; notas = "prueba automatica" } $tt $null
       Check "cerrar el turno -> 200 y queda CERRADO" (($ci.Status -eq 200) -and ($ci.Data.turno.estado -eq "CERRADO")) ("estado " + $ci.Status + " " + $ci.Text)
       if ($ci.Status -eq 200) {
         $tc2 = $ci.Data.turno
@@ -600,8 +625,11 @@ if (($lt.Status -eq 200) -and $lt.Data.token) {
         Check "diferencia = contado - esperado" ([int64]$tc2.diferencia -eq (100000 - $esperado))
         Check "el cierre guardo las ventas del turno" (([int]$tc2.facturas -eq 2) -and ([int64]$tc2.total_ventas -eq (2 * $precio)) -and ([int64]$tc2.ventas_tarjeta -eq $precio))
         Check "el cierre guardo las notas" ($tc2.notas -eq "prueba automatica")
+        Check "el cierre guardo lo que se deja (50000) y lo que se retira (50000)" (([int64]$tc2.efectivo_deja -eq 50000) -and ([int64]$tc2.efectivo_retirado -eq 50000))
+        Check "el cierre guardo los comprobantes (2 por 25000)" (([int]$tc2.comprobantes_cantidad -eq 2) -and ([int64]$tc2.comprobantes_total -eq 25000))
       }
       Check "ya no hay turno abierto" ($null -eq (Invoke-Api "GET" "$TurnosUrl/turnos/actual" $null $tt $null).Data.turno)
+      Check "cerrado el turno, ya no se anotan comprobantes -> 404" ((Invoke-Api "POST" "$TurnosUrl/turnos/actual/comprobantes" @{ valor = 1000 } $tt $null).Status -eq 404)
       Check "cerrar de nuevo -> 404" ((Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{} } $tt $null).Status -eq 404)
       $mios = Invoke-Api "GET" "$TurnosUrl/turnos/mios" $null $tt $null
       $miosEsteTurno = @(@($mios.Data) | Where-Object { [int64]$_.id -eq $turnoId })
@@ -619,14 +647,28 @@ if (($lt.Status -eq 200) -and $lt.Data.token) {
       Check "ADMIN: historial de turnos cerrados -> 200 y trae el de la prueba" (($hist.Status -eq 200) -and ($histEsteTurno.Count -eq 1)) ("estado " + $hist.Status + " " + $hist.Text)
       Check "historial con estado inventado -> 400" ((Invoke-Api "GET" "$TurnosUrl/turnos?estado=XX" $null $token $null).Status -eq 400)
       Check "historial con fecha invalida -> 400" ((Invoke-Api "GET" "$TurnosUrl/turnos?desde=ayer" $null $token $null).Status -eq 400)
-      $ab2 = Invoke-Api "POST" "$TurnosUrl/turnos/abrir" @{ base_efectivo = 0 } $tt $null
-      Check "abrir un turno nuevo despues de cerrar -> 201" ($ab2.Status -eq 201) ("estado " + $ab2.Status + " " + $ab2.Text)
+      $ap = Invoke-Api "GET" "$TurnosUrl/turnos/apertura" $null $tt $null
+      Check "apertura: debe haber 50000 (lo que se dejo al cerrar)" (($ap.Status -eq 200) -and ([int64]$ap.Data.esperada -eq 50000)) ("estado " + $ap.Status + " " + $ap.Text)
+      $sinNota = Invoke-Api "POST" "$TurnosUrl/turnos/abrir" @{ base_efectivo = 1000 } $tt $null
+      Check "base distinta de lo que quedo y sin nota -> 400 (NOTA_REQUERIDA)" (($sinNota.Status -eq 400) -and ($sinNota.Data.codigo -eq "NOTA_REQUERIDA")) ("estado " + $sinNota.Status + " " + $sinNota.Text)
+      Check "ese rechazo no abrio ningun turno" ($null -eq (Invoke-Api "GET" "$TurnosUrl/turnos/actual" $null $tt $null).Data.turno)
+      $ab2 = Invoke-Api "POST" "$TurnosUrl/turnos/abrir" @{ base_efectivo = 1000; nota = "empezo con menos, prueba automatica" } $tt $null
+      Check "con una nota, deja abrir aunque no coincida -> 201" ($ab2.Status -eq 201) ("estado " + $ab2.Status + " " + $ab2.Text)
       if ($ab2.Status -eq 201) {
         $turno2 = [int64]$ab2.Data.turno.id
         $script:turnosCreados += $turno2
-        $cierreAdmin = Invoke-Api "POST" "$TurnosUrl/turnos/$turno2/cerrar" @{ conteo = @{}; incluye_base = $false } $token $null
+        Check "queda guardada la diferencia (-49000), lo esperado y la nota" (([int64]$ab2.Data.turno.diferencia_apertura -eq -49000) -and ([int64]$ab2.Data.turno.base_esperada -eq 50000) -and ($ab2.Data.turno.nota_apertura -eq "empezo con menos, prueba automatica"))
+        $cierreAdmin = Invoke-Api "POST" "$TurnosUrl/turnos/$turno2/cerrar" @{ conteo = @{}; incluye_base = $false; deja_en_caja = 0 } $token $null
         Check "ADMIN cierra el turno de otro -> 200" (($cierreAdmin.Status -eq 200) -and ($cierreAdmin.Data.turno.estado -eq "CERRADO")) ("estado " + $cierreAdmin.Status + " " + $cierreAdmin.Text)
         Check "cerrar un turno ya cerrado -> 409" ((Invoke-Api "POST" "$TurnosUrl/turnos/$turno2/cerrar" @{ conteo = @{} } $token $null).Status -eq 409)
+        # lo ultimo que se dejo fue 0: abrir con 0 no pide nota
+        $ab3 = Invoke-Api "POST" "$TurnosUrl/turnos/abrir" @{ base_efectivo = 0 } $tt $null
+        Check "base igual a lo que quedo: abre sin nota y con diferencia 0" (($ab3.Status -eq 201) -and ([int64]$ab3.Data.turno.diferencia_apertura -eq 0)) ("estado " + $ab3.Status + " " + $ab3.Text)
+        if ($ab3.Status -eq 201) {
+          $turno3 = [int64]$ab3.Data.turno.id
+          $script:turnosCreados += $turno3
+          $null = Invoke-Api "POST" "$TurnosUrl/turnos/$turno3/cerrar" @{ conteo = @{}; incluye_base = $false; deja_en_caja = 0 } $token $null
+        }
       }
     }
   }
@@ -662,7 +704,7 @@ Check "ninguna mesa tiene dos ordenes abiertas" ($mesasDobles.Count -eq 0) ("mes
 
 # Si la prueba abrio un turno para el ADMIN, se cierra (las ventas de prueba se borran con -Limpiar)
 if ($script:turnoPropio) {
-  $cp = Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{}; incluye_base = $true; notas = "Turno de prueba (verificar_flujo)" } $token $null
+  $cp = Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{}; incluye_base = $true; deja_en_caja = 0; notas = "Turno de prueba (verificar_flujo)" } $token $null
   Check "se cerro el turno de prueba del ADMIN" ($cp.Status -eq 200) ("estado " + $cp.Status + " " + $cp.Text)
 }
 

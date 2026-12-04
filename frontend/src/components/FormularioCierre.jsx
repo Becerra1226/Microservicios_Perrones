@@ -3,7 +3,8 @@ import { Loader2 } from "lucide-react";
 import PanelDenominaciones from "./PanelDenominaciones";
 import DiferenciaCaja from "./DiferenciaCaja";
 import { conteoParaEnviar, totalConteo } from "../utils/denominaciones";
-import { TEXTOS_COMPROBANTES } from "../utils/comprobantes";
+import ComprobantesTransferencia from "./ComprobantesTransferencia";
+import DatafonoCierre from "./DatafonoCierre";
 import { formatoPesos } from "../utils/formato";
 
 const Paso = ({ numero, titulo, children }) => (
@@ -18,15 +19,18 @@ const Paso = ({ numero, titulo, children }) => (
   </section>
 );
 
-// Cierre de un turno en cuatro pasos: contar el efectivo, decidir cuánto queda en la caja,
-// revisar las transferencias y escribir notas.
-//   turno: el turno que se cierra       ventasEfectivo / transferenciasCobradas: lo cobrado en él
-//   comprobantes: { cantidad, total } anotados      onConfirmar({ conteo, incluye_base, deja_en_caja, notas })
+// Cierre de un turno en cinco pasos: contar el efectivo, decidir cuánto queda en la caja,
+// cuadrar las transferencias (comprobantes), cuadrar el datáfono y escribir notas.
+//   turno: el turno que se cierra            ventas: el resumen de ventas de ese turno
+//   comprobantes: { cantidad, total, lista }  anotados      onComprobantes(nuevos): se anotó o quitó uno
+//   puedeAnotar: false si quien cierra no es el dueño del turno (solo ve los comprobantes)
+//   onConfirmar({ conteo, incluye_base, deja_en_caja, notas, datafono_cantidad?, datafono_total? })
 function FormularioCierre({
   turno,
-  ventasEfectivo,
-  transferenciasCobradas,
+  ventas,
   comprobantes,
+  onComprobantes,
+  puedeAnotar = true,
   ocupado,
   error,
   onConfirmar,
@@ -35,7 +39,12 @@ function FormularioCierre({
   const [conteo, setConteo] = useState({});
   const [incluyeBase, setIncluyeBase] = useState(true);
   const [dejaTexto, setDejaTexto] = useState(null); // null = todavía se usa la sugerencia
+  const [datafono, setDatafono] = useState({ cantidad: "", total: "" });
   const [notas, setNotas] = useState("");
+
+  const ventasEfectivo = ventas.por_metodo.EFECTIVO.total;
+  const transferencias = ventas.por_metodo.TRANSFERENCIA;
+  const tarjeta = ventas.por_metodo.TARJETA;
 
   const base = Number(turno.base_efectivo);
   const esperado = Number(ventasEfectivo) + (incluyeBase ? base : 0);
@@ -47,21 +56,32 @@ function FormularioCierre({
   const dejaDeMas = deja > contado;
   const retira = contado - deja;
 
-  const diferenciaTransferencias = Number(comprobantes?.total || 0) - Number(transferenciasCobradas);
+  // Del datáfono se dan los dos datos o ninguno
+  const datafonoIncompleto = (datafono.cantidad === "") !== (datafono.total === "");
 
   const enviar = (e) => {
     e.preventDefault();
-    if (dejaDeMas) return;
-    onConfirmar({
+    if (dejaDeMas || datafonoIncompleto) return;
+    const cuerpo = {
       conteo: conteoParaEnviar(conteo),
       incluye_base: incluyeBase,
       deja_en_caja: deja,
       notas: notas.trim() || undefined,
-    });
+    };
+    if (datafono.cantidad !== "" && datafono.total !== "") {
+      cuerpo.datafono_cantidad = Number(datafono.cantidad);
+      cuerpo.datafono_total = Number(datafono.total);
+    }
+    onConfirmar(cuerpo);
+  };
+
+  // Un Enter dentro de un campo no debe cerrar el turno por accidente: solo el botón lo cierra
+  const sinEnter = (e) => {
+    if (e.key === "Enter" && e.target.tagName === "INPUT") e.preventDefault();
   };
 
   return (
-    <form onSubmit={enviar} className="space-y-6">
+    <form onSubmit={enviar} onKeyDown={sinEnter} className="space-y-6">
       <Paso numero={1} titulo="Cuenta el efectivo de la caja">
         <PanelDenominaciones conteo={conteo} onChange={setConteo} deshabilitado={ocupado} />
 
@@ -130,24 +150,28 @@ function FormularioCierre({
         </p>
       </Paso>
 
-      <Paso numero={3} titulo="Transferencias">
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 p-4 text-sm">
-          <div className="space-y-1">
-            <p className="text-slate-500">
-              Cobradas por transferencia{" "}
-              <span className="font-bold text-slate-900">{formatoPesos(transferenciasCobradas)}</span>
-            </p>
-            <p className="text-slate-500">
-              Comprobantes anotados{" "}
-              <span className="font-bold text-slate-900">{formatoPesos(comprobantes?.total || 0)}</span>{" "}
-              ({comprobantes?.cantidad || 0})
-            </p>
-          </div>
-          <DiferenciaCaja diferencia={diferenciaTransferencias} textos={TEXTOS_COMPROBANTES} />
-        </div>
+      <Paso numero={3} titulo="Transferencias: anota los comprobantes">
+        <ComprobantesTransferencia
+          comprobantes={comprobantes}
+          cobradas={transferencias}
+          facturas={ventas.lista}
+          onCambio={onComprobantes}
+          puedeAnotar={puedeAnotar}
+          deshabilitado={ocupado}
+        />
       </Paso>
 
-      <Paso numero={4} titulo="Notas (opcional)">
+      <Paso numero={4} titulo="Datáfono">
+        <DatafonoCierre
+          datos={datafono}
+          onChange={setDatafono}
+          cobradas={tarjeta}
+          facturas={ventas.lista}
+          deshabilitado={ocupado}
+        />
+      </Paso>
+
+      <Paso numero={5} titulo="Notas (opcional)">
         <textarea
           value={notas}
           onChange={(e) => setNotas(e.target.value)}
@@ -165,6 +189,12 @@ function FormularioCierre({
         </div>
       )}
 
+      {datafonoIncompleto && (
+        <p className="text-right text-sm font-semibold text-amber-600">
+          En el datáfono escribe la cantidad y el valor (o deja los dos vacíos).
+        </p>
+      )}
+
       <div className="flex justify-end gap-2">
         <button
           type="button"
@@ -176,7 +206,7 @@ function FormularioCierre({
         </button>
         <button
           type="submit"
-          disabled={ocupado || dejaDeMas}
+          disabled={ocupado || dejaDeMas || datafonoIncompleto}
           className="flex cursor-pointer items-center gap-2 rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-60"
         >
           {ocupado && <Loader2 className="h-4 w-4 animate-spin" />}

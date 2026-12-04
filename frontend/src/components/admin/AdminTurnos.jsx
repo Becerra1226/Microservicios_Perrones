@@ -76,9 +76,9 @@ function DetalleTurno({ turno, onCerrado }) {
     return (
       <FormularioCierre
         turno={turno}
-        ventasEfectivo={ventas.por_metodo.EFECTIVO.total}
-        transferenciasCobradas={ventas.por_metodo.TRANSFERENCIA.total}
+        ventas={ventas}
         comprobantes={comprobantes}
+        puedeAnotar={false}
         ocupado={cierre.ocupado}
         error={cierre.error}
         onConfirmar={confirmarCierre}

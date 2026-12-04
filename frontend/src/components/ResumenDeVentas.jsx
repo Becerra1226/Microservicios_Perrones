@@ -1,0 +1,213 @@
+import { useState } from "react";
+import { Receipt, Banknote, CreditCard, Smartphone, LayoutGrid } from "lucide-react";
+import { METODOS_PAGO, facturasConMetodo, nombreDeMetodo } from "../utils/metodosPago";
+import { formatoPesos } from "../utils/formato";
+
+const ICONOS = { EFECTIVO: Banknote, TARJETA: CreditCard, TRANSFERENCIA: Smartphone };
+
+const fechaHora = (fecha) =>
+  new Date(fecha).toLocaleString("es-CO", {
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+
+function Tarjeta({ titulo, valor, destacada = false }) {
+  return (
+    <div
+      className={`rounded-xl border p-4 ${
+        destacada ? "border-slate-900 bg-slate-900 text-white" : "border-slate-200 bg-white"
+      }`}
+    >
+      <p className={`text-xs font-semibold uppercase tracking-wide ${destacada ? "text-slate-300" : "text-slate-400"}`}>
+        {titulo}
+      </p>
+      <p className="mt-1 text-2xl font-black">{valor}</p>
+    </div>
+  );
+}
+
+// Botón-tarjeta que sirve de filtro por método de pago
+function Filtro({ activo, onClick, icono: Icono, nombre, total, detalle }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={activo}
+      className={`flex cursor-pointer items-center gap-3 rounded-xl border p-4 text-left transition ${
+        activo
+          ? "border-slate-900 bg-slate-900 text-white"
+          : "border-slate-200 bg-white hover:border-slate-400"
+      }`}
+    >
+      <div
+        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${
+          activo ? "bg-white/15 text-white" : "bg-slate-100 text-slate-600"
+        }`}
+      >
+        <Icono className="h-5 w-5" />
+      </div>
+      <div className="min-w-0">
+        <p className={`text-sm ${activo ? "text-slate-300" : "text-slate-500"}`}>{nombre}</p>
+        <p className="text-lg font-bold">{total}</p>
+        <p className={`text-xs ${activo ? "text-slate-300" : "text-slate-400"}`}>{detalle}</p>
+      </div>
+    </button>
+  );
+}
+
+// Resumen de ventas (de un turno, de un día o de un rango): totales, total por método de pago y
+// lista de facturas. Tocando un método se filtra la lista para ver solo las ventas pagadas con él;
+// así se encuentra una factura mal hecha o un comprobante que falta.
+//   resumen: lo que devuelve el servicio de facturación
+//   verSubtotal: agrega la columna del subtotal (productos sin propina)
+//   guiaDeCuadre: debajo del filtro de transferencia/tarjeta recuerda cuánto debería tener el cajero
+function ResumenDeVentas({ resumen, verSubtotal = false, guiaDeCuadre = false }) {
+  const [metodo, setMetodo] = useState(null); // null = todas
+
+  const filas = metodo ? facturasConMetodo(resumen.lista, metodo) : resumen.lista;
+  const recortada = resumen.facturas > resumen.lista.length;
+  const porMetodo = resumen.por_metodo;
+
+  const sumaVisible = filas.reduce((suma, f) => suma + (metodo ? f.valorDelMetodo : f.total), 0);
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Tarjeta titulo="Facturas" valor={resumen.facturas} />
+        <Tarjeta titulo={verSubtotal ? "Productos (subtotal)" : "Productos"} valor={formatoPesos(resumen.subtotal)} />
+        <Tarjeta titulo="Propinas" valor={formatoPesos(resumen.propinas)} />
+        <Tarjeta titulo="Total cobrado" valor={formatoPesos(resumen.total)} destacada />
+      </div>
+
+      <div>
+        <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">
+          Filtrar por método de pago
+        </p>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <Filtro
+            activo={metodo === null}
+            onClick={() => setMetodo(null)}
+            icono={LayoutGrid}
+            nombre="Todas las ventas"
+            total={formatoPesos(resumen.total)}
+            detalle={`${resumen.facturas} ${resumen.facturas === 1 ? "factura" : "facturas"}`}
+          />
+          {METODOS_PAGO.map(({ clave, nombre }) => {
+            const datos = porMetodo[clave];
+            return (
+              <Filtro
+                key={clave}
+                activo={metodo === clave}
+                onClick={() => setMetodo(metodo === clave ? null : clave)}
+                icono={ICONOS[clave]}
+                nombre={nombre}
+                total={formatoPesos(datos.total)}
+                detalle={`${datos.pagos} ${datos.pagos === 1 ? "pago" : "pagos"}`}
+              />
+            );
+          })}
+        </div>
+      </div>
+
+      {guiaDeCuadre && (metodo === "TRANSFERENCIA" || metodo === "TARJETA") && (
+        <p className="rounded-xl border border-sky-200 bg-sky-50 p-4 text-sm text-sky-900">
+          {metodo === "TRANSFERENCIA" ? (
+            <>
+              Para cuadrar: deberías tener{" "}
+              <span className="font-bold">{porMetodo.TRANSFERENCIA.pagos}</span>{" "}
+              {porMetodo.TRANSFERENCIA.pagos === 1 ? "comprobante" : "comprobantes"} que sumen{" "}
+              <span className="font-bold">{formatoPesos(porMetodo.TRANSFERENCIA.total)}</span>. Si te
+              faltan, revisa en esta lista cuál venta no tiene su comprobante (o si se facturó por
+              error como transferencia).
+            </>
+          ) : (
+            <>
+              Para cuadrar: el datáfono debería mostrar{" "}
+              <span className="font-bold">{porMetodo.TARJETA.pagos}</span>{" "}
+              {porMetodo.TARJETA.pagos === 1 ? "venta" : "ventas"} por{" "}
+              <span className="font-bold">{formatoPesos(porMetodo.TARJETA.total)}</span>, y tener esa
+              cantidad de copias. Si no coincide, revisa en esta lista qué venta falta o sobra.
+            </>
+          )}
+        </p>
+      )}
+
+      <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+        <table className="w-full text-left text-sm">
+          <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+            <tr>
+              <th className="px-4 py-3">Factura</th>
+              <th className="px-4 py-3">Fecha y hora</th>
+              <th className="px-4 py-3">Pagó con</th>
+              {verSubtotal && <th className="px-4 py-3 text-right">Subtotal</th>}
+              <th className="px-4 py-3 text-right">Propina</th>
+              <th className="px-4 py-3 text-right">Total</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {filas.length === 0 && (
+              <tr>
+                <td colSpan={verSubtotal ? 6 : 5} className="px-4 py-10 text-center text-slate-400">
+                  <Receipt className="mx-auto mb-2 h-8 w-8 opacity-30" />
+                  {metodo
+                    ? `No hay ventas pagadas con ${nombreDeMetodo(metodo).toLowerCase()}`
+                    : "Todavía no hay facturas"}
+                </td>
+              </tr>
+            )}
+            {filas.map((f) => (
+              <tr key={f.id}>
+                <td className="px-4 py-3 font-semibold">{f.codigo}</td>
+                <td className="px-4 py-3 text-slate-600">{fechaHora(f.fecha_facturacion)}</td>
+                <td className="px-4 py-3">
+                  <div className="flex flex-wrap gap-1.5">
+                    {(f.pagos || []).map((p, i) => (
+                      <span
+                        key={i}
+                        className={`rounded-full border px-2 py-0.5 text-xs ${
+                          metodo === p.metodo_pago
+                            ? "border-slate-900 bg-slate-900 font-semibold text-white"
+                            : "border-slate-200 bg-slate-50 text-slate-600"
+                        }`}
+                      >
+                        {nombreDeMetodo(p.metodo_pago)} {formatoPesos(p.valor)}
+                      </span>
+                    ))}
+                  </div>
+                </td>
+                {verSubtotal && <td className="px-4 py-3 text-right">{formatoPesos(f.subtotal)}</td>}
+                <td className="px-4 py-3 text-right">{formatoPesos(f.propina)}</td>
+                <td className="px-4 py-3 text-right font-bold">{formatoPesos(f.total)}</td>
+              </tr>
+            ))}
+          </tbody>
+          {filas.length > 0 && (
+            <tfoot className="border-t border-slate-200 bg-slate-50 text-sm font-bold">
+              <tr>
+                <td className="px-4 py-3" colSpan={verSubtotal ? 4 : 3}>
+                  {metodo
+                    ? `${filas.length} ${filas.length === 1 ? "factura" : "facturas"} con ${nombreDeMetodo(metodo).toLowerCase()}`
+                    : `${filas.length} ${filas.length === 1 ? "factura" : "facturas"}`}
+                </td>
+                <td className="px-4 py-3 text-right text-slate-500" colSpan={2}>
+                  {metodo ? `Pagado con ${nombreDeMetodo(metodo).toLowerCase()}: ` : "Total: "}
+                  <span className="text-slate-900">{formatoPesos(sumaVisible)}</span>
+                </td>
+              </tr>
+            </tfoot>
+          )}
+        </table>
+      </div>
+
+      {recortada && (
+        <p className="text-xs text-slate-500">
+          Se muestran las {resumen.lista.length} facturas más recientes; los totales incluyen todas.
+        </p>
+      )}
+    </div>
+  );
+}
+
+export default ResumenDeVentas;

@@ -59,9 +59,9 @@ function ModalCerrarTurno({ onCerrar }) {
       {cuadre && (
         <FormularioCierre
           turno={cuadre.turno}
-          ventasEfectivo={cuadre.resumen.por_metodo.EFECTIVO.total}
-          transferenciasCobradas={cuadre.resumen.por_metodo.TRANSFERENCIA.total}
+          ventas={cuadre.resumen}
           comprobantes={cuadre.comprobantes}
+          onComprobantes={(comprobantes) => setCuadre((anterior) => ({ ...anterior, comprobantes }))}
           ocupado={cierre.ocupado}
           error={cierre.error}
           onConfirmar={confirmar}

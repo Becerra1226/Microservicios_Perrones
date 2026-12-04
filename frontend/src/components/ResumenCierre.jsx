@@ -1,6 +1,11 @@
 import DiferenciaCaja from "./DiferenciaCaja";
 import { DENOMINACIONES } from "../utils/denominaciones";
 import { TEXTOS_COMPROBANTES } from "../utils/comprobantes";
+import {
+  TEXTOS_CANTIDAD_COMPROBANTES,
+  TEXTOS_CANTIDAD_COPIAS,
+  TEXTOS_VALOR_DATAFONO,
+} from "../utils/metodosPago";
 import { formatoPesos } from "../utils/formato";
 
 const hora = (fecha) =>
@@ -37,6 +42,10 @@ function ResumenCierre({ turno, destacarFondo = false }) {
   const lineas = DENOMINACIONES.filter((d) => Number(conteo[d.valor]) > 0);
   const hayFondo = turno.efectivo_deja !== null && turno.efectivo_deja !== undefined;
   const hayComprobantes = turno.comprobantes_total !== null && turno.comprobantes_total !== undefined;
+  const hayPagosTransferencia =
+    turno.transferencia_pagos !== null && turno.transferencia_pagos !== undefined;
+  const hayDatafono = turno.datafono_cantidad !== null && turno.datafono_cantidad !== undefined;
+  const hayPagosTarjeta = turno.tarjeta_pagos !== null && turno.tarjeta_pagos !== undefined;
   const hayDiferenciaApertura =
     turno.diferencia_apertura !== null && turno.diferencia_apertura !== undefined;
 
@@ -119,12 +128,59 @@ function ResumenCierre({ turno, destacarFondo = false }) {
             valor={formatoPesos(turno.comprobantes_total || 0)}
           />
           <div className="flex items-center justify-between border-t border-slate-100 pt-2">
-            <span className="text-sm font-semibold text-slate-700">Resultado</span>
+            <span className="text-sm font-semibold text-slate-700">Valor</span>
             <DiferenciaCaja
               diferencia={Number(turno.comprobantes_total) - Number(turno.ventas_transferencia || 0)}
               textos={TEXTOS_COMPROBANTES}
             />
           </div>
+          {hayPagosTransferencia && (
+            <div className="flex items-center justify-between">
+              <span className="text-sm text-slate-500">
+                Cantidad ({turno.comprobantes_cantidad || 0} comprobantes / {turno.transferencia_pagos}{" "}
+                transferencias)
+              </span>
+              <DiferenciaCaja
+                diferencia={Number(turno.comprobantes_cantidad || 0) - Number(turno.transferencia_pagos)}
+                textos={TEXTOS_CANTIDAD_COMPROBANTES}
+              />
+            </div>
+          )}
+        </Bloque>
+      )}
+
+      {(hayDatafono || hayPagosTarjeta) && (
+        <Bloque titulo="Datáfono (tarjeta)">
+          <Fila
+            titulo="Cobradas con tarjeta en el sistema"
+            valor={`${hayPagosTarjeta ? `${turno.tarjeta_pagos} ventas · ` : ""}${formatoPesos(turno.ventas_tarjeta || 0)}`}
+          />
+          {hayDatafono ? (
+            <>
+              <Fila
+                titulo="Según el datáfono"
+                valor={`${turno.datafono_cantidad} ventas · ${formatoPesos(turno.datafono_total || 0)}`}
+              />
+              <div className="flex items-center justify-between border-t border-slate-100 pt-2">
+                <span className="text-sm font-semibold text-slate-700">Valor</span>
+                <DiferenciaCaja
+                  diferencia={Number(turno.datafono_total) - Number(turno.ventas_tarjeta || 0)}
+                  textos={TEXTOS_VALOR_DATAFONO}
+                />
+              </div>
+              {hayPagosTarjeta && (
+                <div className="flex items-center justify-between">
+                  <span className="text-sm text-slate-500">Cantidad de ventas / copias</span>
+                  <DiferenciaCaja
+                    diferencia={Number(turno.datafono_cantidad) - Number(turno.tarjeta_pagos)}
+                    textos={TEXTOS_CANTIDAD_COPIAS}
+                  />
+                </div>
+              )}
+            </>
+          ) : (
+            <p className="text-sm text-slate-400">No se anotaron los datos del datáfono.</p>
+          )}
         </Bloque>
       )}
 

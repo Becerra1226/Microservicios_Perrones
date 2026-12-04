@@ -8,6 +8,9 @@
       -Correo      usuario con el que inicia sesion (por defecto admin@perrones.local)
       -Password    contrasena (si no la pasas, te la pide)
       -Limpiar     al terminar borra de la base de datos lo que creo la prueba
+      -ResolverPedidosAbiertos  si ya hay pedidos abiertos que NO son de la prueba, en vez de parar los deja en orden
+                   al empezar: los pagados se marcan ENTREGADOS y los no pagados se CANCELAN con el motivo
+                   "Prueba automatica (verificar_flujo)" (modifica esos pedidos; solo usalo si son de pruebas)
 
   La seccion de mesas usa UNA mesa libre del tablero (si no hay ninguna libre se omite).
   La seccion del panel de administracion crea y borra al final un producto y un usuario
@@ -28,7 +31,8 @@ param(
   [string]$FacturacionUrl = "http://localhost:3004",
   [string]$TurnosUrl = "http://localhost:3005",
   [string]$ContenedorDb = "perrones_db",
-  [switch]$Limpiar
+  [switch]$Limpiar,
+  [switch]$ResolverPedidosAbiertos
 )
 
 $ErrorActionPreference = "Stop"
@@ -200,10 +204,12 @@ Write-Host ("  Producto de prueba: " + $producto.nombre + " (id " + $pid_ + ", p
 $abAntes = Invoke-Api "GET" "$OrdenesUrl/ordenes/abiertas" $null $token $null
 Check "el servicio de ordenes responde los pedidos abiertos" ($abAntes.Status -eq 200) ("estado " + $abAntes.Status + " " + $abAntes.Text)
 if ($abAntes.Status -ne 200) { Write-Host "  Reconstruye ordenes: docker compose up -d --build ordenes" -ForegroundColor Red; exit 1 }
-if (@($abAntes.Data).Count -gt 0) {
+$script:abiertosViejos = @($abAntes.Data).Count
+if (($script:abiertosViejos -gt 0) -and (-not $ResolverPedidosAbiertos)) {
   Write-Host ("  Hay " + @($abAntes.Data).Count + " pedido(s) abierto(s) que no son de la prueba (mesas ocupadas o pedidos por entregar/cobrar):") -ForegroundColor Red
   foreach ($o in @($abAntes.Data)) { Write-Host ("    " + $o.codigo + "  mesa " + $o.mesa + "  " + $o.estado + " / " + $o.estado_pago) -ForegroundColor Yellow }
-  Write-Host "  La prueba cierra turnos y con pedidos abiertos no se puede. Entregalos, cobralos o cancelalos (con motivo) y vuelve a correrla." -ForegroundColor Red
+  Write-Host "  La prueba cierra turnos y con pedidos abiertos no se puede. Entregalos, cobralos o cancelalos (con motivo) y vuelve a correrla," -ForegroundColor Red
+  Write-Host "  o vuelve a correrla con -ResolverPedidosAbiertos para que los entregue (si estan pagados) o los cancele (si no) por ti." -ForegroundColor Red
   exit 1
 }
 $script:idMaxInicio = 0
@@ -225,6 +231,16 @@ if ($null -eq $ta.Data.turno) {
   Write-Host ("  Turno de prueba abierto (id " + $to.Data.turno.id + "). Se cierra al final.")
 } else {
   Write-Host ("  Ya tienes un turno abierto (id " + $ta.Data.turno.id + "): las ventas de prueba entran en el y se borran con -Limpiar.") -ForegroundColor Yellow
+}
+
+if ($script:abiertosViejos -gt 0) {
+  # Los pedidos abiertos anteriores se resuelven ahora (ya hay un turno abierto por si hubiera que cobrar)
+  $maxInicio = $script:idMaxInicio
+  $script:idMaxInicio = 0
+  Resolver-Abiertos $token
+  $script:idMaxInicio = $maxInicio
+  $quedan = @((Invoke-Api "GET" "$OrdenesUrl/ordenes/abiertas" $null $token $null).Data).Count
+  Check ("se dejaron en orden los " + $script:abiertosViejos + " pedidos abiertos anteriores") ($quedan -eq 0) ("quedan " + $quedan)
 }
 
 Titulo "1. Seguridad: sin token no se entra"

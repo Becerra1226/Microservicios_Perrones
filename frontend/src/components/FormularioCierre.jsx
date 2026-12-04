@@ -24,7 +24,7 @@ const Paso = ({ numero, titulo, children }) => (
 //   turno: el turno que se cierra            ventas: el resumen de ventas de ese turno
 //   comprobantes: { cantidad, total, lista }  anotados      onComprobantes(nuevos): se anotó o quitó uno
 //   puedeAnotar: false si quien cierra no es el dueño del turno (solo ve los comprobantes)
-//   onConfirmar({ conteo, incluye_base, deja_en_caja, notas, datafono_cantidad?, datafono_total? })
+//   onConfirmar({ conteo, incluye_base, deja_en_caja, notas, datafono_total? })
 function FormularioCierre({
   turno,
   ventas,
@@ -39,7 +39,7 @@ function FormularioCierre({
   const [conteo, setConteo] = useState({});
   const [incluyeBase, setIncluyeBase] = useState(true);
   const [dejaTexto, setDejaTexto] = useState(null); // null = todavía se usa la sugerencia
-  const [datafono, setDatafono] = useState({ cantidad: "", total: "" });
+  const [datafonoTotal, setDatafonoTotal] = useState("");
   const [notas, setNotas] = useState("");
 
   const ventasEfectivo = ventas.por_metodo.EFECTIVO.total;
@@ -56,21 +56,17 @@ function FormularioCierre({
   const dejaDeMas = deja > contado;
   const retira = contado - deja;
 
-  // Del datáfono se dan los dos datos o ninguno
-  const datafonoIncompleto = (datafono.cantidad === "") !== (datafono.total === "");
-
   const enviar = (e) => {
     e.preventDefault();
-    if (dejaDeMas || datafonoIncompleto) return;
+    if (dejaDeMas) return;
     const cuerpo = {
       conteo: conteoParaEnviar(conteo),
       incluye_base: incluyeBase,
       deja_en_caja: deja,
       notas: notas.trim() || undefined,
     };
-    if (datafono.cantidad !== "" && datafono.total !== "") {
-      cuerpo.datafono_cantidad = Number(datafono.cantidad);
-      cuerpo.datafono_total = Number(datafono.total);
+    if (datafonoTotal !== "") {
+      cuerpo.datafono_total = Number(datafonoTotal);
     }
     onConfirmar(cuerpo);
   };
@@ -163,8 +159,8 @@ function FormularioCierre({
 
       <Paso numero={4} titulo="Datáfono">
         <DatafonoCierre
-          datos={datafono}
-          onChange={setDatafono}
+          total={datafonoTotal}
+          onChange={setDatafonoTotal}
           cobradas={tarjeta}
           facturas={ventas.lista}
           deshabilitado={ocupado}
@@ -189,12 +185,6 @@ function FormularioCierre({
         </div>
       )}
 
-      {datafonoIncompleto && (
-        <p className="text-right text-sm font-semibold text-amber-600">
-          En el datáfono escribe la cantidad y el valor (o deja los dos vacíos).
-        </p>
-      )}
-
       <div className="flex justify-end gap-2">
         <button
           type="button"
@@ -206,7 +196,7 @@ function FormularioCierre({
         </button>
         <button
           type="submit"
-          disabled={ocupado || dejaDeMas || datafonoIncompleto}
+          disabled={ocupado || dejaDeMas}
           className="flex cursor-pointer items-center gap-2 rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-60"
         >
           {ocupado && <Loader2 className="h-4 w-4 animate-spin" />}

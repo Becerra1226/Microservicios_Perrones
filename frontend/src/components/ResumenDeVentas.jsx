@@ -115,20 +115,16 @@ function ResumenDeVentas({ resumen, verSubtotal = false, guiaDeCuadre = false })
         <p className="rounded-xl border border-sky-200 bg-sky-50 p-4 text-sm text-sky-900">
           {metodo === "TRANSFERENCIA" ? (
             <>
-              Para cuadrar: deberías tener{" "}
-              <span className="font-bold">{porMetodo.TRANSFERENCIA.pagos}</span>{" "}
-              {porMetodo.TRANSFERENCIA.pagos === 1 ? "comprobante" : "comprobantes"} que sumen{" "}
+              Para cuadrar: tus comprobantes deberían sumar{" "}
               <span className="font-bold">{formatoPesos(porMetodo.TRANSFERENCIA.total)}</span>. Si te
-              faltan, revisa en esta lista cuál venta no tiene su comprobante (o si se facturó por
-              error como transferencia).
+              falta plata, revisa en esta lista cuál venta no tiene su comprobante (o si se facturó
+              por error como transferencia).
             </>
           ) : (
             <>
-              Para cuadrar: el datáfono debería mostrar{" "}
-              <span className="font-bold">{porMetodo.TARJETA.pagos}</span>{" "}
-              {porMetodo.TARJETA.pagos === 1 ? "venta" : "ventas"} por{" "}
-              <span className="font-bold">{formatoPesos(porMetodo.TARJETA.total)}</span>, y tener esa
-              cantidad de copias. Si no coincide, revisa en esta lista qué venta falta o sobra.
+              Para cuadrar: el total del datáfono debería ser{" "}
+              <span className="font-bold">{formatoPesos(porMetodo.TARJETA.total)}</span>. Si no
+              coincide, revisa en esta lista qué venta falta o sobra.
             </>
           )}
         </p>

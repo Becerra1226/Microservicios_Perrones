@@ -4,27 +4,18 @@ import { agregarComprobante, borrarComprobante } from "../API/turnosApi";
 import DiferenciaCaja from "./DiferenciaCaja";
 import ListaFacturasMetodo from "./ListaFacturasMetodo";
 import { TEXTOS_COMPROBANTES } from "../utils/comprobantes";
-import { TEXTOS_CANTIDAD_COMPROBANTES } from "../utils/metodosPago";
 import { formatoPesos, mensajeDe } from "../utils/formato";
 
 const soloHora = (fecha) =>
   new Date(fecha).toLocaleTimeString("es-CO", { hour: "2-digit", minute: "2-digit" });
 
-const Fila = ({ titulo, valor, diferencia, textos }) => (
-  <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-    <span className="text-slate-500">{titulo}</span>
-    <span className="flex items-center gap-3">
-      <span className="font-bold tabular-nums text-slate-900">{valor}</span>
-      <DiferenciaCaja diferencia={diferencia} textos={textos} />
-    </span>
-  </div>
-);
-
 // Cuadre de las transferencias dentro del cierre: el cajero anota el valor de cada comprobante
-// (la foto queda en su celular) y se compara contra las transferencias cobradas, por cantidad
-// y por valor. Si no coinciden, desde aquí mismo puede ver cuáles ventas fueron por transferencia.
+// (la foto queda en su celular) y la suma se compara contra lo cobrado por transferencia.
+// Solo importa el valor: un pedido puede pagarse con dos transferencias, así que la cantidad de
+// comprobantes no tiene por qué ser igual a la de ventas. Si el valor no coincide, desde aquí mismo
+// puede ver cuáles ventas fueron por transferencia.
 //   comprobantes: { cantidad, total, lista }     onCambio(nuevosComprobantes)
-//   cobradas: { pagos, total }                    facturas: la lista del resumen de ventas
+//   cobradas: { total } cobrado por transferencia   facturas: la lista del resumen de ventas
 //   puedeAnotar: false para solo ver (el ADMIN cerrando el turno de otro cajero)
 function ComprobantesTransferencia({ comprobantes, cobradas, facturas, onCambio, puedeAnotar = true, deshabilitado = false }) {
   const [valor, setValor] = useState("");
@@ -130,22 +121,17 @@ function ComprobantesTransferencia({ comprobantes, cobradas, facturas, onCambio,
         </div>
       )}
 
-      <div className="space-y-2 rounded-xl border border-slate-200 p-4">
-        <Fila
-          titulo="Cantidad: comprobantes / transferencias cobradas"
-          valor={`${comprobantes.cantidad} / ${cobradas.pagos}`}
-          diferencia={comprobantes.cantidad - cobradas.pagos}
-          textos={TEXTOS_CANTIDAD_COMPROBANTES}
-        />
-        <Fila
-          titulo="Valor: comprobantes / cobrado"
-          valor={`${formatoPesos(comprobantes.total)} / ${formatoPesos(cobradas.total)}`}
-          diferencia={comprobantes.total - cobradas.total}
-          textos={TEXTOS_COMPROBANTES}
-        />
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 p-4 text-sm">
+        <span className="text-slate-500">
+          Comprobantes ({comprobantes.cantidad}){" "}
+          <span className="font-bold tabular-nums text-slate-900">{formatoPesos(comprobantes.total)}</span>
+          {" · "}cobrado por transferencia{" "}
+          <span className="font-bold tabular-nums text-slate-900">{formatoPesos(cobradas.total)}</span>
+        </span>
+        <DiferenciaCaja diferencia={comprobantes.total - cobradas.total} textos={TEXTOS_COMPROBANTES} />
       </div>
 
-      <ListaFacturasMetodo facturas={facturas} metodo="TRANSFERENCIA" cantidad={cobradas.pagos} />
+      <ListaFacturasMetodo facturas={facturas} metodo="TRANSFERENCIA" />
     </div>
   );
 }

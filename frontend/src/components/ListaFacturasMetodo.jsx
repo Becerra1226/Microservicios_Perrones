@@ -6,7 +6,7 @@ const hora = (fecha) =>
 
 // Desplegable con las facturas que se pagaron (total o parcialmente) con un método.
 // Sirve para encontrar cuál falta cuando no cuadran los comprobantes o las copias del datáfono.
-function ListaFacturasMetodo({ facturas, metodo, cantidad }) {
+function ListaFacturasMetodo({ facturas, metodo }) {
   const filas = facturasConMetodo(facturas, metodo);
   const nombre = nombreDeMetodo(metodo).toLowerCase();
 
@@ -15,7 +15,7 @@ function ListaFacturasMetodo({ facturas, metodo, cantidad }) {
   return (
     <details className="rounded-xl border border-slate-200 text-sm">
       <summary className="cursor-pointer select-none px-4 py-2.5 font-semibold text-slate-700 hover:bg-slate-50">
-        Ver las {cantidad ?? filas.length} ventas por {nombre}
+        Ver las {filas.length} {filas.length === 1 ? "venta" : "ventas"} por {nombre}
       </summary>
       <div className="max-h-56 overflow-y-auto border-t border-slate-100">
         <table className="w-full text-left">

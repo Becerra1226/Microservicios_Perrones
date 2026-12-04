@@ -1,15 +1,19 @@
 import { NavLink } from "react-router-dom";
 
 // Una opción del menú lateral: es un enlace (con "to") o un botón (con "onClick")
-function ItemMenu({ icono: Icono, titulo, detalle, to, onClick, peligro = false }) {
+// insignia: un número rojo a la derecha (por ejemplo, cuántas solicitudes esperan respuesta)
+function ItemMenu({ icono: Icono, titulo, detalle, to, onClick, peligro = false, insignia = 0 }) {
   const base = "flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors";
   const contenido = (
     <>
       <Icono className="h-5 w-5 shrink-0" />
-      <span>
+      <span className="flex-1">
         <span className="block text-sm font-semibold">{titulo}</span>
         {detalle && <span className="block text-xs opacity-70">{detalle}</span>}
       </span>
+      {insignia > 0 && (
+        <span className="rounded-full bg-red-600 px-2 py-0.5 text-xs font-bold text-white">{insignia}</span>
+      )}
     </>
   );
 

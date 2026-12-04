@@ -1,11 +1,12 @@
 import { useState, useEffect, useCallback } from "react";
 import { Loader2, Banknote, CreditCard, Smartphone, RefreshCw, Wallet } from "lucide-react";
 import { obtenerTurnoActual, obtenerCuadre, obtenerMisTurnos } from "../API/turnosApi";
-import { obtenerMisVentas } from "../API/facturacionApi";
+import { obtenerMisVentas, listarSolicitudes } from "../API/facturacionApi";
 import { formatoPesos, mensajeDe } from "../utils/formato";
 import { useTurno } from "../context/TurnoContext";
 import DetalleTurnoCerrado from "./DetalleTurnoCerrado";
 import ResumenDeVentas from "./ResumenDeVentas";
+import MisSolicitudes from "./MisSolicitudes";
 import DiferenciaCaja from "./DiferenciaCaja";
 import Modal from "./admin/Modal";
 
@@ -26,19 +27,22 @@ function Turno() {
     cuadre: null,
     hoy: null,
     historial: [],
+    solicitudes: [],
   });
+  const [aviso, setAviso] = useState("");
   const [vista, setVista] = useState("turno"); // "turno" | "hoy"
   const [detalle, setDetalle] = useState(null);
 
   const cargar = useCallback(async () => {
     try {
       const turno = await obtenerTurnoActual();
-      const [cuadre, hoy, historial] = await Promise.all([
+      const [cuadre, hoy, historial, solicitudes] = await Promise.all([
         turno ? obtenerCuadre() : null,
         obtenerMisVentas(),
         obtenerMisTurnos(),
+        listarSolicitudes(),
       ]);
-      setEstado({ cargando: false, error: "", turno, cuadre, hoy, historial });
+      setEstado({ cargando: false, error: "", turno, cuadre, hoy, historial, solicitudes });
     } catch (err) {
       setEstado((anterior) => ({ ...anterior, cargando: false, error: mensajeDe(err) }));
     }
@@ -54,7 +58,7 @@ function Turno() {
     };
   }, [cargar]);
 
-  const { cargando, error, turno, cuadre, hoy, historial } = estado;
+  const { cargando, error, turno, cuadre, hoy, historial, solicitudes } = estado;
 
   if (cargando) {
     return (
@@ -66,6 +70,11 @@ function Turno() {
 
   const cerrados = historial.filter((t) => t.estado === "CERRADO");
   const porMetodo = cuadre?.resumen.por_metodo;
+  const devueltoEn = (metodo) => cuadre?.resumen.devoluciones?.por_metodo?.[metodo]?.total || 0;
+  const mostrarAviso = (mensaje) => {
+    setAviso(mensaje);
+    cargar();
+  };
 
   return (
     <div className="space-y-6">
@@ -89,6 +98,12 @@ function Turno() {
       {error && (
         <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
           {error}
+        </div>
+      )}
+
+      {aviso && (
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+          {aviso}
         </div>
       )}
 
@@ -134,6 +149,7 @@ function Turno() {
               <p className="mt-1 text-xs text-slate-400">
                 Base {formatoPesos(turno.base_efectivo)} + vendido en efectivo{" "}
                 {formatoPesos(porMetodo.EFECTIVO.total)}
+                {devueltoEn("EFECTIVO") > 0 && <> − devuelto {formatoPesos(devueltoEn("EFECTIVO"))}</>}
               </p>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-4">
@@ -158,6 +174,9 @@ function Turno() {
               </p>
               <p className="mt-1 text-xs text-slate-400">
                 {porMetodo.TARJETA.pagos} pago{porMetodo.TARJETA.pagos === 1 ? "" : "s"}
+                {devueltoEn("TARJETA") > 0 && (
+                  <> · devuelto {formatoPesos(devueltoEn("TARJETA"))}: el datáfono debe marcar {formatoPesos(porMetodo.TARJETA.total - devueltoEn("TARJETA"))}</>
+                )}
               </p>
             </div>
           </div>
@@ -196,12 +215,14 @@ function Turno() {
           </div>
 
           {turno && cuadre && vista === "turno" ? (
-            <ResumenDeVentas key="turno" resumen={cuadre.resumen} guiaDeCuadre />
+            <ResumenDeVentas key="turno" resumen={cuadre.resumen} guiaDeCuadre puedeSolicitar onCambio={cargar} />
           ) : (
-            hoy && <ResumenDeVentas key="hoy" resumen={hoy} />
+            hoy && <ResumenDeVentas key="hoy" resumen={hoy} puedeSolicitar={Boolean(turno)} onCambio={cargar} />
           )}
         </section>
       )}
+
+      <MisSolicitudes solicitudes={solicitudes} puedeDevolver={Boolean(turno)} onCambio={mostrarAviso} />
 
       {cerrados.length > 0 && (
         <section className="space-y-3">

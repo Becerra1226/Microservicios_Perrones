@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { Menu, X, LogOut, Wallet, LockOpen, Lock } from "lucide-react";
 import ItemMenu from "./ItemMenu";
+import { listarSolicitudes } from "../API/facturacionApi";
 import { SECCIONES_ADMIN } from "./admin/secciones";
 import { useTurno } from "../context/TurnoContext";
 
@@ -9,6 +10,32 @@ import { useTurno } from "../context/TurnoContext";
 function MenuLateral({ usuario, esAdmin, onLogout }) {
   const [abierto, setAbierto] = useState(false);
   const { turno, abrirDialogoAbrir, abrirDialogoCerrar } = useTurno();
+  // Avisos: el ADMIN ve cuántas solicitudes esperan su respuesta; el cajero, cuántas devoluciones
+  // aprobadas le faltan por entregar al cliente
+  const [avisos, setAvisos] = useState({ pendientes: 0, porDevolver: 0 });
+
+  useEffect(() => {
+    let activo = true;
+    const consultar = async () => {
+      try {
+        const filas = await listarSolicitudes(esAdmin ? { estado: "PENDIENTE" } : { por_devolver: 1 });
+        if (activo) {
+          setAvisos({ pendientes: esAdmin ? filas.length : 0, porDevolver: esAdmin ? 0 : filas.length });
+        }
+      } catch {
+        // sin conexión: simplemente no se muestra el aviso
+      }
+    };
+    const primera = setTimeout(consultar, 0);
+    const temporizador = setInterval(consultar, 30000);
+    return () => {
+      activo = false;
+      clearTimeout(primera);
+      clearInterval(temporizador);
+    };
+  }, [esAdmin, abierto]);
+
+  const totalAvisos = avisos.pendientes + avisos.porDevolver;
 
   // Escape cierra el panel
   useEffect(() => {
@@ -35,6 +62,9 @@ function MenuLateral({ usuario, esAdmin, onLogout }) {
       >
         <Menu className="h-5 w-5" />
         Menú
+        {totalAvisos > 0 && (
+          <span className="rounded-full bg-red-600 px-1.5 text-xs font-bold text-white">{totalAvisos}</span>
+        )}
       </button>
 
       {abierto && (
@@ -80,6 +110,7 @@ function MenuLateral({ usuario, esAdmin, onLogout }) {
                   detalle="Ventas, comprobantes y cierres"
                   to="/turno"
                   onClick={cerrarMenu}
+                  insignia={avisos.porDevolver}
                 />
               </div>
 
@@ -96,6 +127,7 @@ function MenuLateral({ usuario, esAdmin, onLogout }) {
                       detalle={detalle}
                       to={`/admin/${ruta}`}
                       onClick={cerrarMenu}
+                      insignia={ruta === "anulaciones" ? avisos.pendientes : 0}
                     />
                   ))}
                 </div>

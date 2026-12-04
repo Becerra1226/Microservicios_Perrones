@@ -4,6 +4,7 @@ import AdminUsuarios from "./AdminUsuarios";
 import AdminMesas from "./AdminMesas";
 import AdminVentas from "./AdminVentas";
 import AdminTurnos from "./AdminTurnos";
+import AdminAnulaciones from "./AdminAnulaciones";
 import { SECCIONES_ADMIN } from "./secciones";
 
 // Panel de administración: se navega con el menú hamburguesa de la barra superior
@@ -33,6 +34,7 @@ function Admin() {
         <Route path="mesas" element={<AdminMesas />} />
         <Route path="turnos" element={<AdminTurnos />} />
         <Route path="ventas" element={<AdminVentas />} />
+        <Route path="anulaciones" element={<AdminAnulaciones />} />
         <Route path="*" element={<Navigate to="productos" replace />} />
       </Routes>
     </div>

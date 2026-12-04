@@ -2,6 +2,8 @@ import { useState } from "react";
 import { Receipt, Banknote, CreditCard, Smartphone, LayoutGrid } from "lucide-react";
 import { METODOS_PAGO, facturasConMetodo, nombreDeMetodo } from "../utils/metodosPago";
 import { formatoPesos } from "../utils/formato";
+import { etiquetaDeSolicitud } from "../utils/solicitudes";
+import ModalSolicitud from "./ModalSolicitud";
 
 const ICONOS = { EFECTIVO: Banknote, TARJETA: CreditCard, TRANSFERENCIA: Smartphone };
 
@@ -63,8 +65,15 @@ function Filtro({ activo, onClick, icono: Icono, nombre, total, detalle }) {
 //   resumen: lo que devuelve el servicio de facturación
 //   verSubtotal: agrega la columna del subtotal (productos sin propina)
 //   guiaDeCuadre: debajo del filtro de transferencia/tarjeta recuerda cuánto debería tener el cajero
-function ResumenDeVentas({ resumen, verSubtotal = false, guiaDeCuadre = false }) {
+//   puedeSolicitar: agrega el botón "Anular / devolver" a cada venta (el cajero pide, el admin aprueba)
+//   onCambio: se llama cuando se envía una solicitud, para que la pantalla recargue sus datos
+function ResumenDeVentas({ resumen, verSubtotal = false, guiaDeCuadre = false, puedeSolicitar = false, onCambio }) {
   const [metodo, setMetodo] = useState(null); // null = todas
+  const [solicitando, setSolicitando] = useState(null); // la venta sobre la que se abre el formulario
+  const [aviso, setAviso] = useState("");
+
+  const devuelto = resumen.devoluciones?.total || 0;
+  const pendientes = resumen.solicitudes_pendientes || 0;
 
   const filas = metodo ? facturasConMetodo(resumen.lista, metodo) : resumen.lista;
   const recortada = resumen.facturas > resumen.lista.length;
@@ -80,6 +89,27 @@ function ResumenDeVentas({ resumen, verSubtotal = false, guiaDeCuadre = false })
         <Tarjeta titulo="Propinas" valor={formatoPesos(resumen.propinas)} />
         <Tarjeta titulo="Total cobrado" valor={formatoPesos(resumen.total)} destacada />
       </div>
+
+      {aviso && (
+        <p className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{aviso}</p>
+      )}
+
+      {(devuelto > 0 || pendientes > 0) && (
+        <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+          {devuelto > 0 && (
+            <>
+              Se devolvió a clientes <span className="font-bold">{formatoPesos(devuelto)}</span> en {resumen.devoluciones.cantidad}{" "}
+              {resumen.devoluciones.cantidad === 1 ? "devolución" : "devoluciones"} (ya descontado del efectivo esperado).{" "}
+            </>
+          )}
+          {pendientes > 0 && (
+            <>
+              Hay <span className="font-bold">{pendientes}</span>{" "}
+              {pendientes === 1 ? "solicitud pendiente" : "solicitudes pendientes"} de aprobación.
+            </>
+          )}
+        </p>
+      )}
 
       <div>
         <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">
@@ -140,12 +170,13 @@ function ResumenDeVentas({ resumen, verSubtotal = false, guiaDeCuadre = false })
               {verSubtotal && <th className="px-4 py-3 text-right">Subtotal</th>}
               <th className="px-4 py-3 text-right">Propina</th>
               <th className="px-4 py-3 text-right">Total</th>
+              {puedeSolicitar && <th className="px-4 py-3 text-right">Acción</th>}
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
             {filas.length === 0 && (
               <tr>
-                <td colSpan={verSubtotal ? 6 : 5} className="px-4 py-10 text-center text-slate-400">
+                <td colSpan={(verSubtotal ? 6 : 5) + (puedeSolicitar ? 1 : 0)} className="px-4 py-10 text-center text-slate-400">
                   <Receipt className="mx-auto mb-2 h-8 w-8 opacity-30" />
                   {metodo
                     ? `No hay ventas pagadas con ${nombreDeMetodo(metodo).toLowerCase()}`
@@ -155,7 +186,24 @@ function ResumenDeVentas({ resumen, verSubtotal = false, guiaDeCuadre = false })
             )}
             {filas.map((f) => (
               <tr key={f.id}>
-                <td className="px-4 py-3 font-semibold">{f.codigo}</td>
+                <td className="px-4 py-3 font-semibold">
+                  {f.codigo}
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    {f.estado === "ANULADA" && (
+                      <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs font-bold text-red-700">ANULADA</span>
+                    )}
+                    {(f.solicitudes || []).map((s) => {
+                      const etiqueta = etiquetaDeSolicitud(s);
+                      return (
+                        etiqueta && (
+                          <span key={s.id} className={`rounded-full px-2 py-0.5 text-xs font-semibold ${etiqueta.clases}`}>
+                            {etiqueta.texto}
+                          </span>
+                        )
+                      );
+                    })}
+                  </div>
+                </td>
                 <td className="px-4 py-3 text-slate-600">{fechaHora(f.fecha_facturacion)}</td>
                 <td className="px-4 py-3">
                   <div className="flex flex-wrap gap-1.5">
@@ -175,7 +223,22 @@ function ResumenDeVentas({ resumen, verSubtotal = false, guiaDeCuadre = false })
                 </td>
                 {verSubtotal && <td className="px-4 py-3 text-right">{formatoPesos(f.subtotal)}</td>}
                 <td className="px-4 py-3 text-right">{formatoPesos(f.propina)}</td>
-                <td className="px-4 py-3 text-right font-bold">{formatoPesos(f.total)}</td>
+                <td className={`px-4 py-3 text-right font-bold ${f.estado === "ANULADA" ? "text-slate-400 line-through" : ""}`}>
+                  {formatoPesos(f.total)}
+                </td>
+                {puedeSolicitar && (
+                  <td className="px-4 py-3 text-right">
+                    {f.estado !== "ANULADA" && !(f.solicitudes || []).some((s) => s.estado === "PENDIENTE") && (
+                      <button
+                        type="button"
+                        onClick={() => setSolicitando(f)}
+                        className="cursor-pointer rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                      >
+                        Anular / devolver
+                      </button>
+                    )}
+                  </td>
+                )}
               </tr>
             ))}
           </tbody>
@@ -187,7 +250,7 @@ function ResumenDeVentas({ resumen, verSubtotal = false, guiaDeCuadre = false })
                     ? `${filas.length} ${filas.length === 1 ? "factura" : "facturas"} con ${nombreDeMetodo(metodo).toLowerCase()}`
                     : `${filas.length} ${filas.length === 1 ? "factura" : "facturas"}`}
                 </td>
-                <td className="px-4 py-3 text-right text-slate-500" colSpan={2}>
+                <td className="px-4 py-3 text-right text-slate-500" colSpan={puedeSolicitar ? 3 : 2}>
                   {metodo ? `Pagado con ${nombreDeMetodo(metodo).toLowerCase()}: ` : "Total: "}
                   <span className="text-slate-900">{formatoPesos(sumaVisible)}</span>
                 </td>
@@ -201,6 +264,17 @@ function ResumenDeVentas({ resumen, verSubtotal = false, guiaDeCuadre = false })
         <p className="text-xs text-slate-500">
           Se muestran las {resumen.lista.length} facturas más recientes; los totales incluyen todas.
         </p>
+      )}
+
+      {solicitando && (
+        <ModalSolicitud
+          factura={solicitando}
+          onHecho={(mensaje) => {
+            setAviso(mensaje);
+            onCambio?.();
+          }}
+          onCerrar={() => setSolicitando(null)}
+        />
       )}
     </div>
   );

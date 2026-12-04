@@ -118,7 +118,10 @@ function Agregar-Productos($token, $ordenId, $productoId, $cantidad) {
 }
 
 function Cambiar-Estado($token, $id, $estado) {
-  return (Invoke-Api "PATCH" "$OrdenesUrl/ordenes/$id/estado" @{ estado = $estado } $token $null)
+  $cuerpo = @{ estado = $estado }
+  # Cancelar siempre exige un motivo
+  if ($estado -eq "CANCELADA") { $cuerpo["motivo"] = "Prueba automatica (verificar_flujo)" }
+  return (Invoke-Api "PATCH" "$OrdenesUrl/ordenes/$id/estado" $cuerpo $token $null)
 }
 
 function Obtener-Mesa($token, $numero) { return (Invoke-Api "GET" "$OrdenesUrl/mesas/$numero" $null $token $null) }
@@ -127,6 +130,25 @@ function Obtener-Mesa($token, $numero) { return (Invoke-Api "GET" "$OrdenesUrl/m
 function Facturar-Todo($token, $ordenId) {
   $o = Obtener-Orden $token $ordenId
   return (Facturar $token $ordenId @(@{ metodo_pago = "EFECTIVO"; valor = [int64]$o.Data.subtotal }) 0 $null)
+}
+
+# Con pedidos abiertos no se puede cerrar un turno. Antes de cerrar, deja en orden los pedidos que
+# creo la prueba: los que no se han pagado se cancelan (con motivo) o se cobran si no se pueden
+# cancelar (varias tandas), y los pagados se entregan.
+function Resolver-Abiertos($token) {
+  $ab = Invoke-Api "GET" "$OrdenesUrl/ordenes/abiertas" $null $token $null
+  foreach ($o in @($ab.Data)) {
+    $oid = [int64]$o.id
+    if ($oid -le $script:idMaxInicio) { continue }
+    if ($o.estado_pago -eq "PENDIENTE") {
+      $c = Cambiar-Estado $token $oid "CANCELADA"
+      if ($c.Status -ne 200) { $null = Facturar-Todo $token $oid }
+    }
+    $d = (Obtener-Orden $token $oid).Data
+    if (($d.estado -ne "CANCELADA") -and (-not (($d.estado -eq "ENTREGADA") -and ($d.estado_pago -eq "PAGADA")))) {
+      $null = Cambiar-Estado $token $oid "ENTREGADA"
+    }
+  }
 }
 
 # Lanza N peticiones de factura AL MISMO TIEMPO (procesos separados que esperan una hora de arranque comun)
@@ -172,6 +194,20 @@ Check "hay un producto con precio entero para probar" ($null -ne $producto) "GET
 if ($null -eq $producto) { exit 1 }
 $pid_ = [int]$producto.id
 Write-Host ("  Producto de prueba: " + $producto.nombre + " (id " + $pid_ + ", precio " + $producto.precio + ")")
+
+# Con pedidos abiertos no se puede cerrar un turno y esta prueba cierra varios: si ya hay pedidos
+# abiertos que no son de la prueba, se avisa y no se sigue.
+$abAntes = Invoke-Api "GET" "$OrdenesUrl/ordenes/abiertas" $null $token $null
+Check "el servicio de ordenes responde los pedidos abiertos" ($abAntes.Status -eq 200) ("estado " + $abAntes.Status + " " + $abAntes.Text)
+if ($abAntes.Status -ne 200) { Write-Host "  Reconstruye ordenes: docker compose up -d --build ordenes" -ForegroundColor Red; exit 1 }
+if (@($abAntes.Data).Count -gt 0) {
+  Write-Host ("  Hay " + @($abAntes.Data).Count + " pedido(s) abierto(s) que no son de la prueba (mesas ocupadas o pedidos por entregar/cobrar):") -ForegroundColor Red
+  foreach ($o in @($abAntes.Data)) { Write-Host ("    " + $o.codigo + "  mesa " + $o.mesa + "  " + $o.estado + " / " + $o.estado_pago) -ForegroundColor Yellow }
+  Write-Host "  La prueba cierra turnos y con pedidos abiertos no se puede. Entregalos, cobralos o cancelalos (con motivo) y vuelve a correrla." -ForegroundColor Red
+  exit 1
+}
+$script:idMaxInicio = 0
+foreach ($oo in @((Invoke-Api "GET" "$OrdenesUrl/ordenes" $null $token $null).Data)) { if ([int64]$oo.id -gt $script:idMaxInicio) { $script:idMaxInicio = [int64]$oo.id } }
 
 # --- Turno de caja: sin turno abierto no se puede cobrar ---
 $script:turnosCreados = @()
@@ -244,14 +280,15 @@ $f3 = Facturar $token $ordenId $pagosOk $propina $null
 Check "misma orden con otra clave -> 409" ($f3.Status -eq 409) ("estado " + $f3.Status + " " + $f3.Text)
 
 Titulo "7. Despues de pagar"
-Check "cancelar una orden pagada -> 409" ((Invoke-Api "PATCH" "$OrdenesUrl/ordenes/$ordenId/estado" @{ estado = "CANCELADA" } $token $null).Status -eq 409)
+Check "cancelar una orden pagada -> 409" ((Invoke-Api "PATCH" "$OrdenesUrl/ordenes/$ordenId/estado" @{ estado = "CANCELADA"; motivo = "Prueba automatica (verificar_flujo)" } $token $null).Status -eq 409)
 Check "entregar la orden pagada -> 200" ((Invoke-Api "PATCH" "$OrdenesUrl/ordenes/$ordenId/estado" @{ estado = "ENTREGADA" } $token $null).Status -eq 200)
 Check "ENTREGADA es final: volver a entregar -> 409" ((Invoke-Api "PATCH" "$OrdenesUrl/ordenes/$ordenId/estado" @{ estado = "ENTREGADA" } $token $null).Status -eq 409)
 
 Titulo "8. Orden cancelada no se factura"
 $oc = Nueva-Orden $token $pid_ 1
 $ocId = [int64]$oc.Data.orden_id
-Check "cancelar orden pendiente -> 200" ((Invoke-Api "PATCH" "$OrdenesUrl/ordenes/$ocId/estado" @{ estado = "CANCELADA" } $token $null).Status -eq 200)
+Check "cancelar orden pendiente sin motivo -> 400" ((Invoke-Api "PATCH" "$OrdenesUrl/ordenes/$ocId/estado" @{ estado = "CANCELADA" } $token $null).Status -eq 400)
+Check "cancelar orden pendiente con motivo -> 200" ((Invoke-Api "PATCH" "$OrdenesUrl/ordenes/$ocId/estado" @{ estado = "CANCELADA"; motivo = "Prueba automatica (verificar_flujo)" } $token $null).Status -eq 200)
 $fc = Facturar $token $ocId (& $ef ([int64]$oc.Data.subtotal)) 0 $null
 Check "facturar orden cancelada -> 409" ($fc.Status -eq 409) ("estado " + $fc.Status + " " + $fc.Text)
 
@@ -622,6 +659,16 @@ if (($lt.Status -eq 200) -and $lt.Data.token) {
       Check "datafono: total con decimales -> 400" ((Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{ "100000" = 1 }; deja_en_caja = 0; datafono_total = 10.5 } $tt $null).Status -eq 400)
       Check "los rechazos de deja_en_caja y datafono no cerraron el turno" ($null -ne (Invoke-Api "GET" "$TurnosUrl/turnos/actual" $null $tt $null).Data.turno)
 
+      # --- con pedidos abiertos no se puede cerrar ---
+      $cuerpoCierre = @{ conteo = @{ "100000" = 1 }; incluye_base = $true; deja_en_caja = 50000; notas = "prueba automatica"; datafono_total = $precio }
+      $cb = Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" $cuerpoCierre $tt $null
+      Check "con pedidos abiertos no se puede cerrar el turno -> 409 PEDIDOS_ABIERTOS" (($cb.Status -eq 409) -and ($cb.Data.codigo -eq "PEDIDOS_ABIERTOS") -and (@($cb.Data.pedidos).Count -gt 0)) ("estado " + $cb.Status + " " + $cb.Text)
+      Check "el turno sigue abierto tras ese rechazo" ($null -ne (Invoke-Api "GET" "$TurnosUrl/turnos/actual" $null $tt $null).Data.turno)
+      $pa = Invoke-Api "GET" "$TurnosUrl/turnos/pedidos-abiertos" $null $tt $null
+      Check "el cajero puede consultar los pedidos abiertos" (($pa.Status -eq 200) -and ([int]$pa.Data.total -gt 0))
+      Resolver-Abiertos $token
+      Check "al entregar o cancelar todo, ya no quedan pedidos abiertos" ([int](Invoke-Api "GET" "$TurnosUrl/turnos/pedidos-abiertos" $null $tt $null).Data.total -eq 0)
+
       # --- cerrar con conteo: 1 billete de 100.000 contra lo esperado (con base), dejando 50.000 ---
       $esperado = 91500 + $precio
       $ci = Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{ "100000" = 1 }; incluye_base = $true; deja_en_caja = 50000; notas = "prueba automatica"; datafono_total = $precio } $tt $null
@@ -819,6 +866,44 @@ if (($la.Status -eq 200) -and $la.Data.token) {
       $sd2 = Invoke-Api "POST" $url @{ factura_id = $facD; tipo = "CAMBIO_METODO"; motivo = "Prueba: pago con tarjeta, no en efectivo"; pagos = @(@{ metodo_pago = "TARJETA"; valor = $precio }) } $ta2 $null
       Check "tras un rechazo se puede pedir otra cosa sobre la venta -> 201" ($sd2.Status -eq 201) ("estado " + $sd2.Status + " " + $sd2.Text)
 
+      # --- cancelar con motivo: productos sueltos y pedido completo (pedidos SIN pagar) ---
+      $oe = Nueva-Orden $ta2 $pid_ 3
+      if ($oe.Status -eq 201) {
+        $ordE = [int64]$oe.Data.orden_id
+        $detE = @((Obtener-Orden $ta2 $ordE).Data.detalle)[0]
+        $cpUrl = "$OrdenesUrl/ordenes/$ordE/cancelar-producto"
+        Check "cancelar un producto sin motivo -> 400" ((Invoke-Api "POST" $cpUrl @{ detalle_id = [int64]$detE.id; cantidad = 1 } $ta2 $null).Status -eq 400)
+        Check "cancelar con un motivo de 2 letras -> 400" ((Invoke-Api "POST" $cpUrl @{ detalle_id = [int64]$detE.id; cantidad = 1; motivo = "ab" } $ta2 $null).Status -eq 400)
+        Check "cancelar un producto que no es de la orden -> 404" ((Invoke-Api "POST" $cpUrl @{ detalle_id = 999999999; cantidad = 1; motivo = "Prueba: producto ajeno" } $ta2 $null).Status -eq 404)
+        Check "cancelar mas unidades de las pedidas -> 400" ((Invoke-Api "POST" $cpUrl @{ detalle_id = [int64]$detE.id; cantidad = 4; motivo = "Prueba: demasiadas unidades" } $ta2 $null).Status -eq 400)
+        Check "esos rechazos no cambiaron la orden" ([int64](Obtener-Orden $ta2 $ordE).Data.subtotal -eq (3 * $precio))
+        $ce = Invoke-Api "POST" $cpUrl @{ detalle_id = [int64]$detE.id; cantidad = 1; motivo = "Prueba: salio un pelo en el producto" } $ta2 $null
+        Check "cancelar 1 de 3 unidades con motivo -> 200 y el total baja" (($ce.Status -eq 200) -and ([int64]$ce.Data.total -eq (2 * $precio)) -and ([int64]$ce.Data.cancelado -eq $precio)) ("estado " + $ce.Status + " " + $ce.Text)
+        $oeDespues = (Obtener-Orden $ta2 $ordE).Data
+        Check "la orden quedo con 2 unidades y el subtotal nuevo" ((@($oeDespues.detalle)[0].cantidad -eq 2) -and ([int64]$oeDespues.subtotal -eq (2 * $precio)) -and ([int64]$oeDespues.total -eq (2 * $precio)))
+        Check "la orden guarda la cancelacion con su motivo" ((@($oeDespues.cancelaciones).Count -eq 1) -and (@($oeDespues.cancelaciones)[0].motivo -like "*pelo*"))
+        Check "cajero: ver la lista de cancelaciones -> 403" ((Invoke-Api "GET" "$OrdenesUrl/cancelaciones" $null $ta2 $null).Status -eq 403)
+        $lc = Invoke-Api "GET" "$OrdenesUrl/cancelaciones?orden_id=$ordE" $null $token $null
+        $lc1 = @($lc.Data)[0]
+        Check "el ADMIN ve la cancelacion con su motivo, el producto y quien la hizo" (($lc.Status -eq 200) -and (@($lc.Data).Count -eq 1) -and ($lc1.tipo -eq "PRODUCTO") -and ($lc1.motivo -like "*pelo*") -and ([int64]$lc1.valor -eq $precio) -and ($lc1.usuario_nombre -like "*Anulaciones*")) ("estado " + $lc.Status + " " + $lc.Text)
+        Check "filtro de cancelaciones con tipo inventado -> 400" ((Invoke-Api "GET" "$OrdenesUrl/cancelaciones?tipo=XX" $null $token $null).Status -eq 400)
+        $cr = Invoke-Api "POST" $cpUrl @{ detalle_id = [int64]$detE.id; motivo = "Prueba: se cancela todo lo que quedaba" } $ta2 $null
+        Check "cancelar lo que quedaba (sin cantidad) -> la orden queda CANCELADA y en 0" (($cr.Status -eq 200) -and $cr.Data.orden_cancelada -and ((Obtener-Orden $ta2 $ordE).Data.estado -eq "CANCELADA") -and ([int64](Obtener-Orden $ta2 $ordE).Data.subtotal -eq 0)) ("estado " + $cr.Status + " " + $cr.Text)
+        Check "una orden cancelada no admite mas cancelaciones -> 409" ((Invoke-Api "POST" $cpUrl @{ detalle_id = [int64]$detE.id; motivo = "Prueba: otra vez" } $ta2 $null).Status -eq 409)
+      }
+      Check "cancelar un producto de una orden PAGADA -> 409 (se pide la devolucion)" ((Invoke-Api "POST" "$OrdenesUrl/ordenes/$([int64]$ob.Data.orden_id)/cancelar-producto" @{ detalle_id = [int64]$detB.id; cantidad = 1; motivo = "Prueba: ya estaba pagada" } $ta2 $null).Status -eq 409)
+      $of = Nueva-Orden $ta2 $pid_ 1
+      if ($of.Status -eq 201) {
+        $ordF = [int64]$of.Data.orden_id
+        $urlEstadoF = "$OrdenesUrl/ordenes/$ordF/estado"
+        Check "cancelar un pedido sin motivo -> 400" ((Invoke-Api "PATCH" $urlEstadoF @{ estado = "CANCELADA" } $ta2 $null).Status -eq 400)
+        Check "...y el pedido sigue abierto" ((Obtener-Orden $ta2 $ordF).Data.estado -ne "CANCELADA")
+        $cf = Invoke-Api "PATCH" $urlEstadoF @{ estado = "CANCELADA"; motivo = "Prueba: el cliente se arrepintio" } $ta2 $null
+        Check "cancelar el pedido con motivo -> 200" ($cf.Status -eq 200) ("estado " + $cf.Status + " " + $cf.Text)
+        $lf = @((Invoke-Api "GET" "$OrdenesUrl/cancelaciones?orden_id=$ordF" $null $token $null).Data)
+        Check "el ADMIN ve la cancelacion del pedido con su motivo y su valor" ((@($lf).Count -eq 1) -and ($lf[0].tipo -eq "ORDEN") -and ($lf[0].motivo -like "*arrepintio*") -and ([int64]$lf[0].valor -eq $precio))
+      }
+
       # --- permisos entre cajeros ---
       Check "el ADMIN ve todas las solicitudes de la prueba" (@((Invoke-Api "GET" "${url}?turno_id=$turnoAn" $null $token $null).Data).Count -eq 5)
       $cT = Invoke-Api "GET" "$FacturacionUrl/reportes/turno/$turnoAn" $null $ta2 $null
@@ -828,6 +913,7 @@ if (($la.Status -eq 200) -and $la.Data.token) {
       $cuadreFinal = Invoke-Api "GET" "$TurnosUrl/turnos/actual/cuadre" $null $ta2 $null
       $esperadoFinal = [int64]$cuadreFinal.Data.esperado_con_base
       Check "antes de cerrar: esperado = base + 1 venta en efectivo (A se devolvio, C cambio de metodo)" ($esperadoFinal -eq ($base + $precio)) ("esperado " + $esperadoFinal)
+      Resolver-Abiertos $token
       $cierreA = Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{}; incluye_base = $true; deja_en_caja = 0; datafono_total = $precio; notas = "cierre de prueba de anulaciones" } $ta2 $null
       Check "cerrar el turno con una solicitud pendiente -> 200" ($cierreA.Status -eq 200) ("estado " + $cierreA.Status + " " + $cierreA.Text)
       if ($cierreA.Status -eq 200) {
@@ -887,6 +973,7 @@ Check "ninguna mesa tiene dos ordenes abiertas" ($mesasDobles.Count -eq 0) ("mes
 
 # Si la prueba abrio un turno para el ADMIN, se cierra (las ventas de prueba se borran con -Limpiar)
 if ($script:turnoPropio) {
+  Resolver-Abiertos $token
   $cp = Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{}; incluye_base = $true; deja_en_caja = 0; datafono_total = 0; notas = "Turno de prueba (verificar_flujo)" } $token $null
   Check "se cerro el turno de prueba del ADMIN" ($cp.Status -eq 200) ("estado " + $cp.Status + " " + $cp.Text)
 }

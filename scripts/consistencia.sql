@@ -5,7 +5,7 @@
 --   docker cp scripts\consistencia.sql perrones_db:/tmp/consistencia.sql
 --   docker exec perrones_db sh -c "mysql -uroot -t < /tmp/consistencia.sql"
 --
--- Lo ideal es que las consultas 1 a 17 y 23 a 27 devuelvan 0 filas (las marcadas "informativo" solo muestran datos).
+-- Lo ideal es que las consultas 1 a 17 y 23 a 27 devuelvan 0 filas (la 30 y la 31 tambien; las marcadas "informativo" solo muestran datos).
 SET NAMES utf8mb4;
 
 SELECT '1. Ordenes PAGADA sin factura (el caso [CRITICO] de los logs)' AS revision;
@@ -200,3 +200,24 @@ JOIN facturacion.facturas f ON f.id = s.factura_id
 WHERE s.estado = 'PENDIENTE'
    OR (s.estado = 'APROBADA' AND s.valor_devolver > 0 AND s.devuelto = 0)
 ORDER BY s.creada_en;
+
+SELECT '29. (informativo) Ordenes canceladas SIN pagar y sin motivo guardado (las anteriores a la migracion 008 no lo tienen)' AS revision;
+SELECT COUNT(*) AS canceladas_sin_motivo
+FROM ordenes.ordenes o
+WHERE o.estado = 'CANCELADA' AND o.estado_pago = 'PENDIENTE'
+  AND NOT EXISTS (SELECT 1 FROM ordenes.cancelaciones c WHERE c.orden_id = o.id AND c.tipo = 'ORDEN');
+
+SELECT '30. Cancelaciones sin motivo, o que no cuadran con su orden (tipo ORDEN en una orden que no esta cancelada)' AS revision;
+SELECT c.id, c.orden_id, c.tipo, c.motivo, o.estado
+FROM ordenes.cancelaciones c
+JOIN ordenes.ordenes o ON o.id = c.orden_id
+WHERE CHAR_LENGTH(TRIM(c.motivo)) < 5
+   OR (c.tipo = 'ORDEN' AND o.estado <> 'CANCELADA');
+
+SELECT '31. Ordenes con productos cancelados cuyo subtotal no es la suma de sus lineas' AS revision;
+SELECT o.id, o.codigo, o.subtotal, COALESCE(SUM(d.subtotal), 0) AS suma_lineas
+FROM ordenes.ordenes o
+LEFT JOIN ordenes.detalle_orden d ON d.orden_id = o.id
+WHERE EXISTS (SELECT 1 FROM ordenes.cancelaciones c WHERE c.orden_id = o.id AND c.tipo = 'PRODUCTO')
+GROUP BY o.id, o.codigo, o.subtotal
+HAVING o.subtotal <> COALESCE(SUM(d.subtotal), 0);

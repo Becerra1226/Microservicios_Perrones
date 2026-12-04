@@ -7,6 +7,113 @@ const idempotencyModel = require("../models/idempotencyModel");
 
 const facturacionModel = require("../models/facturacionModel");
 
+const METODOS_VALIDOS = ["EFECTIVO", "TARJETA", "TRANSFERENCIA"];
+const MAX_PAGOS = 10;
+// decimal(10,2) admite hasta 99.999.999,99; en pesos enteros el tope es este
+const MAX_PESOS = 99999999;
+
+// Error con un código HTTP asociado, para responder de forma clara
+class ErrorDeServicio extends Error {
+  constructor(status, mensaje) {
+    super(mensaje);
+    this.status = status;
+  }
+}
+
+// En Colombia no se manejan centavos: todos los valores son pesos enteros.
+// Acepta un número entero o un texto de solo dígitos ("25000"); lo demás es NaN.
+function aPesos(valor) {
+  let n = NaN;
+  if (typeof valor === "number") n = valor;
+  else if (typeof valor === "string" && /^\d+$/.test(valor.trim())) {
+    n = Number(valor.trim());
+  }
+  return Number.isSafeInteger(n) ? n : NaN;
+}
+
+const formatoPesos = (n) => `$${n.toLocaleString("es-CO")}`;
+
+// Traduce un error de axios al hablar con el MS Órdenes
+function errorDeOrdenes(error) {
+  const status = error.response?.status;
+  const mensaje = error.response?.data?.error;
+
+  if (status === 401) {
+    return new ErrorDeServicio(401, "La sesión expiró, inicia sesión de nuevo");
+  }
+  if (status === 404) {
+    return new ErrorDeServicio(404, mensaje || "Orden no encontrada");
+  }
+  if (status === 409) {
+    return new ErrorDeServicio(
+      409,
+      mensaje || "La orden no se puede facturar en su estado actual",
+    );
+  }
+  if (!error.response) {
+    return new ErrorDeServicio(503, "El servicio de órdenes no está disponible");
+  }
+  return new ErrorDeServicio(502, "Error al consultar el servicio de órdenes");
+}
+
+const opcionesOrdenes = (authorization) => ({
+  headers: { Authorization: authorization },
+  timeout: 5000,
+});
+
+async function obtenerOrden(orden_id, authorization) {
+  try {
+    const respuesta = await axios.get(
+      `${process.env.ORDENES_URL}/ordenes/${orden_id}`,
+      opcionesOrdenes(authorization),
+    );
+    if (!respuesta.data || typeof respuesta.data !== "object") {
+      throw new ErrorDeServicio(404, "Orden no encontrada");
+    }
+    return respuesta.data;
+  } catch (error) {
+    if (error instanceof ErrorDeServicio) throw error;
+    throw errorDeOrdenes(error);
+  }
+}
+
+// Cambia el estado de pago de la orden en el MS Órdenes. Nunca lanza: el que llama
+// decide qué hacer con el resultado (true = quedó como se pidió).
+async function cambiarPagoEnOrdenes(orden_id, estado_pago, authorization) {
+  await axios.patch(
+    `${process.env.ORDENES_URL}/ordenes/${orden_id}/pago`,
+    { estado_pago },
+    opcionesOrdenes(authorization),
+  );
+}
+
+// Deshace el pago marcado en órdenes. No lanza errores: si no se logra, deja un
+// aviso claro en el log para corregirlo a mano (la orden quedaría PAGADA sin factura).
+async function revertirPagoEnOrdenes(orden_id, authorization) {
+  try {
+    await cambiarPagoEnOrdenes(orden_id, "PENDIENTE", authorization);
+  } catch (error) {
+    console.error(
+      `[CRITICO] No se pudo revertir el pago de la orden ${orden_id} en el MS Órdenes. ` +
+        `Quedó PAGADA sin factura y hay que corregirla a mano.`,
+      error.response?.data || error.message,
+    );
+  }
+}
+
+async function marcarOrdenPagada(orden_id, authorization) {
+  try {
+    await cambiarPagoEnOrdenes(orden_id, "PAGADA", authorization);
+  } catch (error) {
+    // Sin respuesta o error del servidor: no sabemos si alcanzó a marcarla.
+    // Se intenta revertir para no dejar la orden pagada sin factura.
+    if (!error.response || error.response.status >= 500) {
+      await revertirPagoEnOrdenes(orden_id, authorization);
+    }
+    throw errorDeOrdenes(error);
+  }
+}
+
 // =====================================
 // Obtener todas las facturas
 // =====================================
@@ -53,150 +160,182 @@ router.get("/facturas/:id", async (req, res) => {
 // Crear factura
 // =====================================
 router.post("/facturas", idempotencyMiddleware, async (req, res) => {
-  try {
-    const { orden_id, propina, pagos } = req.body;
+  const authorization = req.headers.authorization;
 
-    if (!orden_id || !pagos || pagos.length === 0) {
+  try {
+    const { orden_id: ordenIdBruto, propina, pagos } = req.body || {};
+
+    // =====================================
+    // Validar la petición
+    // =====================================
+    const orden_id = aPesos(ordenIdBruto);
+
+    if (!(orden_id > 0) || !Array.isArray(pagos) || pagos.length === 0) {
       return res.status(400).json({
         error: "orden_id y pagos son obligatorios",
       });
     }
 
-    const metodosValidos = ["EFECTIVO", "TARJETA", "TRANSFERENCIA"];
+    if (pagos.length > MAX_PAGOS) {
+      return res.status(400).json({
+        error: `Una factura no puede tener más de ${MAX_PAGOS} pagos`,
+      });
+    }
 
+    let valorPropina = 0;
+
+    if (propina !== undefined && propina !== null && propina !== "") {
+      valorPropina = aPesos(propina);
+
+      if (!(valorPropina >= 0 && valorPropina <= MAX_PESOS)) {
+        return res.status(400).json({
+          error: "La propina debe ser un valor entero en pesos (sin decimales)",
+        });
+      }
+    }
+
+    const pagosValidados = [];
     let sumaPagos = 0;
 
     for (const pago of pagos) {
-      if (!metodosValidos.includes(pago.metodo_pago)) {
+      if (!pago || !METODOS_VALIDOS.includes(pago.metodo_pago)) {
         return res.status(400).json({
-          error: `Método de pago inválido: ${pago.metodo_pago}`,
+          error: `Método de pago inválido: ${pago?.metodo_pago}`,
         });
       }
 
-      if (Number(pago.valor) <= 0) {
+      const valor = aPesos(pago.valor);
+
+      if (!(valor > 0 && valor <= MAX_PESOS)) {
         return res.status(400).json({
-          error: "Todos los pagos deben ser mayores que cero",
+          error:
+            "Todos los pagos deben ser valores enteros en pesos (sin decimales) mayores que cero",
         });
       }
 
-      sumaPagos += Number(pago.valor);
+      pagosValidados.push({ metodo_pago: pago.metodo_pago, valor });
+      sumaPagos += valor;
     }
 
     // =====================================
     // Verificar si la orden ya fue facturada
     // =====================================
-
     const facturaExistente =
       await facturacionModel.getFacturaByOrdenId(orden_id);
 
     if (facturaExistente.length > 0) {
-      return res.status(400).json({
+      return res.status(409).json({
         error: "La orden ya fue facturada",
       });
     }
 
     // =====================================
-    // Obtener la orden desde MS Órdenes
+    // Obtener la orden desde MS Órdenes y revisar su estado
     // =====================================
+    const orden = await obtenerOrden(orden_id, authorization);
 
-    const response = await axios.get(
-      `${process.env.ORDENES_URL}/ordenes/${orden_id}`,
-      { headers: { Authorization: req.headers.authorization } },
-    );
-
-    const orden = response.data;
-
-    if (!orden) {
-      return res.status(404).json({
-        error: "Orden no encontrada",
+    if (orden.estado === "CANCELADA") {
+      return res.status(409).json({
+        error: "No se puede facturar una orden cancelada",
       });
     }
 
-    const subtotal = Number(orden.subtotal);
+    if (orden.estado_pago === "PAGADA") {
+      return res.status(409).json({
+        error: "La orden ya está pagada",
+      });
+    }
 
-    const valorPropina = Number(propina) || 0;
+    const subtotal = aPesos(Number(orden.subtotal));
+
+    if (!(subtotal >= 0)) {
+      return res.status(502).json({
+        error: "El subtotal de la orden no es un valor entero en pesos",
+      });
+    }
 
     const total = subtotal + valorPropina;
+
+    if (total > MAX_PESOS) {
+      return res.status(400).json({
+        error: "El total de la factura es demasiado grande",
+      });
+    }
 
     // =====================================
     // Validar suma de pagos
     // =====================================
-
     if (sumaPagos !== total) {
       return res.status(400).json({
-        error: "La suma de los pagos no coincide con el total de la factura",
+        error:
+          `La suma de los pagos (${formatoPesos(sumaPagos)}) no coincide ` +
+          `con el total de la factura (${formatoPesos(total)})`,
       });
     }
 
     // =====================================
-    // Crear factura
+    // Emitir factura (transacción) y marcar la orden como pagada
     // =====================================
+    const respuesta = await facturacionModel.emitirFactura(
+      {
+        orden_id,
+        subtotal,
+        propina: valorPropina,
+        total,
+        pagos: pagosValidados,
+        idempotencyKey: req.idempotencyKey,
+        endpoint: req.originalUrl,
+      },
+      {
+        confirmarExterno: async ({ factura_id, codigo }) => {
+          await marcarOrdenPagada(orden_id, authorization);
 
-    const result = await facturacionModel.createFactura(
-      orden_id,
-      subtotal,
-      valorPropina,
-      total,
-    );
-
-    const facturaId = result.insertId;
-
-    // =====================================
-    // Generar código
-    // =====================================
-
-    const codigo = `FAC-${String(facturaId).padStart(6, "0")}`;
-
-    await facturacionModel.updateCodigoFactura(facturaId, codigo);
-
-    // =====================================
-    // Registrar pagos
-    // =====================================
-
-    for (const pago of pagos) {
-      await facturacionModel.createPago(
-        facturaId,
-        pago.metodo_pago,
-        pago.valor,
-      );
-    }
-
-    // =====================================
-    // Respuesta
-    // =====================================
-
-    const respuesta = {
-      mensaje: "Factura creada correctamente",
-
-      factura_id: facturaId,
-
-      codigo,
-
-      subtotal,
-
-      propina: valorPropina,
-
-      total,
-
-      pagos,
-    };
-
-    // =====================================
-    // Guardar respuesta para idempotencia
-    // =====================================
-
-    await idempotencyModel.saveKey(
-      req.idempotencyKey,
-      req.originalUrl,
-      respuesta,
+          return {
+            mensaje: "Factura creada correctamente",
+            factura_id,
+            codigo,
+            subtotal,
+            propina: valorPropina,
+            total,
+            pagos: pagosValidados,
+          };
+        },
+        deshacerExterno: () => revertirPagoEnOrdenes(orden_id, authorization),
+      },
     );
 
     res.status(201).json(respuesta);
   } catch (error) {
+    if (error instanceof ErrorDeServicio) {
+      return res.status(error.status).json({ error: error.message });
+    }
+
+    // Misma clave de idempotencia usada al mismo tiempo: se devuelve la respuesta guardada
+    if (error instanceof facturacionModel.ClaveDuplicadaError) {
+      try {
+        const guardada = await idempotencyModel.getKey(req.idempotencyKey);
+        if (guardada.length > 0) {
+          return res.status(200).json(JSON.parse(guardada[0].response));
+        }
+      } catch (errorLectura) {
+        console.error(errorLectura);
+      }
+      return res.status(409).json({
+        error: "Ya hay una petición en curso con esta clave, intenta de nuevo",
+      });
+    }
+
+    // Otra petición facturó la misma orden al mismo tiempo
+    if (error instanceof facturacionModel.OrdenYaFacturadaError) {
+      return res.status(409).json({
+        error: "La orden ya fue facturada",
+      });
+    }
+
     console.error(error);
 
     res.status(500).json({
-      error: error.message,
+      error: "Error al crear la factura",
     });
   }
 });

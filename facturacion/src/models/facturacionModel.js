@@ -1,4 +1,6 @@
 const mysql = require("mysql2/promise");
+const { randomBytes } = require("crypto");
+const idempotencyModel = require("./idempotencyModel");
 require("dotenv").config();
 
 const conection = mysql.createPool({
@@ -90,53 +92,108 @@ async function getFacturaByOrdenId(orden_id) {
 }
 
 // =====================================
-// Crear factura
+// Emitir factura (todo o nada)
 // =====================================
-async function createFactura(orden_id, subtotal, propina, total) {
-  // Agregamos 'codigo' con un valor temporal como "PENDIENTE"
-  const result = await conection.query(
-    `INSERT INTO facturas
-        (orden_id, codigo, subtotal, propina, total)
-        VALUES (?, ?, ?, ?, ?)`,
-    [orden_id, "PENDIENTE", subtotal, propina, total],
-  );
+// Dentro de UNA transacción guarda: la clave de idempotencia, la factura con su
+// código definitivo y todos sus pagos. Si algo falla, no queda nada a medias.
+//
+// confirmarExterno({ factura_id, codigo }) se ejecuta justo antes de confirmar:
+// es el momento de marcar la orden como pagada en el MS Órdenes y devolver la
+// respuesta que se guardará para la idempotencia. Si después de eso algo falla
+// (por ejemplo el commit), se llama a deshacerExterno() para revertir el pago.
+class ClaveDuplicadaError extends Error {}
+class OrdenYaFacturadaError extends Error {}
 
-  return result[0];
+function esDuplicado(error) {
+  return error && (error.code === "ER_DUP_ENTRY" || error.errno === 1062);
 }
 
-// =====================================
-// Crear un pago
-// =====================================
-async function createPago(factura_id, metodo_pago, valor) {
-  const result = await conection.query(
-    `INSERT INTO pagos
-        (factura_id, metodo_pago, valor)
-        VALUES (?, ?, ?)`,
-    [factura_id, metodo_pago, valor],
-  );
+async function emitirFactura(datos, { confirmarExterno, deshacerExterno }) {
+  const { orden_id, subtotal, propina, total, pagos, idempotencyKey, endpoint } =
+    datos;
 
-  return result[0];
-}
+  const conexion = await conection.getConnection();
+  let externoConfirmado = false;
 
-// =====================================
-// Actualizar código de la factura
-// =====================================
-async function updateCodigoFactura(id, codigo) {
-  const result = await conection.query(
-    `UPDATE facturas
-         SET codigo = ?
-         WHERE id = ?`,
-    [codigo, id],
-  );
+  try {
+    await conexion.beginTransaction();
 
-  return result[0];
+    // 1. Reservar la clave de idempotencia
+    try {
+      await idempotencyModel.reservarKey(conexion, idempotencyKey, endpoint);
+    } catch (error) {
+      if (esDuplicado(error)) throw new ClaveDuplicadaError();
+      throw error;
+    }
+
+    // 2. Crear la factura (orden_id es único: una orden solo se factura una vez).
+    // El código temporal es único y cabe en varchar(20) (4 + 16 caracteres).
+    let factura;
+    try {
+      [factura] = await conexion.query(
+        `INSERT INTO facturas
+            (orden_id, codigo, subtotal, propina, total)
+            VALUES (?, ?, ?, ?, ?)`,
+        [
+          orden_id,
+          `TMP-${randomBytes(8).toString("hex")}`,
+          subtotal,
+          propina,
+          total,
+        ],
+      );
+    } catch (error) {
+      if (esDuplicado(error)) throw new OrdenYaFacturadaError();
+      throw error;
+    }
+
+    const factura_id = factura.insertId;
+    const codigo = `FAC-${String(factura_id).padStart(6, "0")}`;
+
+    await conexion.query(`UPDATE facturas SET codigo = ? WHERE id = ?`, [
+      codigo,
+      factura_id,
+    ]);
+
+    // 3. Registrar todos los pagos de una vez
+    await conexion.query(
+      `INSERT INTO pagos (factura_id, metodo_pago, valor) VALUES ?`,
+      [pagos.map((p) => [factura_id, p.metodo_pago, p.valor])],
+    );
+
+    // 4. Marcar la orden como pagada (MS Órdenes) antes de confirmar
+    const respuesta = await confirmarExterno({ factura_id, codigo });
+    externoConfirmado = true;
+
+    // 5. Guardar la respuesta para reintentos y confirmar todo
+    await idempotencyModel.guardarRespuesta(conexion, idempotencyKey, respuesta);
+
+    await conexion.commit();
+
+    return respuesta;
+  } catch (error) {
+    try {
+      await conexion.rollback();
+    } catch (errorRollback) {
+      console.error("Error al deshacer la transacción", errorRollback);
+    }
+
+    // La orden ya se había marcado como pagada pero la factura no se guardó
+    if (externoConfirmado) {
+      await deshacerExterno();
+    }
+
+    throw error;
+  } finally {
+    conexion.release();
+  }
 }
 
 module.exports = {
   getFacturas,
   getFacturaById,
   getFacturaByOrdenId,
-  createFactura,
-  createPago,
-  updateCodigoFactura,
+  emitirFactura,
+  ClaveDuplicadaError,
+  OrdenYaFacturadaError,
 };

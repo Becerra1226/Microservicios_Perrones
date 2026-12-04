@@ -14,6 +14,14 @@ async function idempotencyMiddleware(req, res, next) {
 
         }
 
+        if (idempotencyKey.length > 255) {
+
+            return res.status(400).json({
+                error: 'Idempotency-Key no puede tener más de 255 caracteres'
+            });
+
+        }
+
         const resultado = await idempotencyModel.getKey(idempotencyKey);
 
         if (resultado.length > 0) {

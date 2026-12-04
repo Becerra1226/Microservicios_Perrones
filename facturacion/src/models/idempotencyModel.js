@@ -21,18 +21,34 @@ async function getKey(idempotency_key) {
   return result[0];
 }
 
-async function saveKey(idempotency_key, endpoint, response) {
-  const result = await conection.query(
+// =========================================
+// Reservar la clave dentro de una transacción
+// =========================================
+// Si otra petición ya la tiene (o la está guardando), MySQL lanza ER_DUP_ENTRY:
+// así dos peticiones con la misma clave nunca crean dos facturas.
+async function reservarKey(conexion, idempotency_key, endpoint) {
+  await conexion.query(
     `INSERT INTO idempotency_keys
         (idempotency_key, endpoint, response)
         VALUES (?, ?, ?)`,
-    [idempotency_key, endpoint, JSON.stringify(response)],
+    [idempotency_key, endpoint, "{}"],
   );
+}
 
-  return result[0];
+// =========================================
+// Guardar la respuesta definitiva (misma transacción que la factura)
+// =========================================
+async function guardarRespuesta(conexion, idempotency_key, response) {
+  await conexion.query(
+    `UPDATE idempotency_keys
+         SET response = ?
+         WHERE idempotency_key = ?`,
+    [JSON.stringify(response), idempotency_key],
+  );
 }
 
 module.exports = {
   getKey,
-  saveKey,
+  reservarKey,
+  guardarRespuesta,
 };

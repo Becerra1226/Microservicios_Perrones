@@ -24,3 +24,35 @@ export const cancelarOrden = async (id) => {
     // nada que hacer
   }
 };
+
+// Lista de órdenes; acepta filtros: { estado, estado_pago }
+export const obtenerOrdenes = async (filtros = {}) => {
+  try {
+    const respuesta = await api.get('/ordenes', { params: filtros });
+    return respuesta.data;
+  } catch (error) {
+    throw error.response?.data?.error || 'Error al obtener las órdenes';
+  }
+};
+
+// Una orden con su detalle (líneas de producto)
+export const obtenerOrden = async (id) => {
+  try {
+    const respuesta = await api.get(`/ordenes/${id}`);
+    return respuesta.data;
+  } catch (error) {
+    throw error.response?.data?.error || 'Error al obtener la orden';
+  }
+};
+
+// Marca una orden pagada como entregada (el backend rechaza con 409 si no se puede)
+export const marcarEntregada = async (id) => {
+  try {
+    await api.patch(`/ordenes/${id}/estado`, { estado: 'ENTREGADA' });
+  } catch (error) {
+    throw Object.assign(
+      new Error(error.response?.data?.error || 'Error al marcar la orden como entregada'),
+      { status: error.response?.status },
+    );
+  }
+};

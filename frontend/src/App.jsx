@@ -4,11 +4,21 @@ import {
   Routes,
   Route,
   Navigate,
+  NavLink,
 } from "react-router-dom";
 import Login from "./components/Login";
 import Ordenes from "./components/Ordenes";
 import PasarelaPago from "./components/PasarelaPago";
+import Entregas from "./components/Entregas";
 import { ShieldCheck, LogOut } from "lucide-react";
+
+// Estilo de los enlaces del menú: resaltado el de la página actual
+const claseEnlace = ({ isActive }) =>
+  `px-3 py-1.5 rounded-lg transition-colors ${
+    isActive
+      ? "bg-slate-900 text-white"
+      : "text-slate-500 hover:text-slate-900 hover:bg-slate-100"
+  }`;
 
 function App() {
   const [usuarioLogueado, setUsuarioLogueado] = useState(() => {
@@ -56,6 +66,14 @@ function App() {
             Perrones{" "}
             <span className="text-sm font-normal text-slate-400">| Admin</span>
           </h1>
+          <nav className="flex items-center gap-1 text-sm font-medium">
+            <NavLink to="/" end className={claseEnlace}>
+              Nueva venta
+            </NavLink>
+            <NavLink to="/entregas" className={claseEnlace}>
+              Entregas
+            </NavLink>
+          </nav>
           <div className="flex items-center gap-6 text-sm text-slate-500">
             <span className="font-medium text-slate-900">
               Hola, {usuarioLogueado.nombre || "Usuario"}
@@ -75,6 +93,7 @@ function App() {
             <Route path="/" element={<Ordenes />} />
             {/* NUEVA RUTA: Agregamos la ruta para que React Router sepa dónde ir */}
             <Route path="/pago" element={<PasarelaPago />} />
+            <Route path="/entregas" element={<Entregas />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </main>

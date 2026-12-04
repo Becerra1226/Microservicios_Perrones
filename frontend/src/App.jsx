@@ -12,7 +12,21 @@ import Ordenes from "./components/Ordenes";
 import PasarelaPago from "./components/PasarelaPago";
 import Entregas from "./components/Entregas";
 import Admin from "./components/admin/Admin";
-import { ShieldCheck, LogOut } from "lucide-react";
+import { ShieldCheck, LogOut, Settings } from "lucide-react";
+
+// Lee el rol de la sesión. Si la sesión se guardó antes de que el login
+// devolviera el rol, lo sacamos del propio token (JWT) para no depender de eso.
+const rolDeSesion = (usuario) => {
+  if (usuario?.rol) return usuario.rol;
+  try {
+    const carga = usuario?.token?.split(".")[1];
+    if (!carga) return null;
+    const json = atob(carga.replace(/-/g, "+").replace(/_/g, "/"));
+    return JSON.parse(json).rol || null;
+  } catch {
+    return null;
+  }
+};
 
 // Estilo de los enlaces del menú: resaltado el de la página actual
 const claseEnlace = ({ isActive }) =>
@@ -60,7 +74,8 @@ function App() {
   }
 
   // El panel de administración solo lo ve el ADMIN (el servidor también lo exige)
-  const esAdmin = usuarioLogueado.rol === "ADMIN";
+  const rol = rolDeSesion(usuarioLogueado);
+  const esAdmin = rol === "ADMIN";
 
   return (
     <Router>
@@ -69,7 +84,9 @@ function App() {
           <h1 className="text-xl font-bold tracking-tight text-slate-900 flex items-center gap-2">
             <ShieldCheck className="w-6 h-6 text-slate-950" />
             Perrones{" "}
-            <span className="text-sm font-normal text-slate-400">| Admin</span>
+            <span className="text-sm font-normal text-slate-400">
+              | {esAdmin ? "Administrador" : "Caja"}
+            </span>
           </h1>
           <nav className="flex items-center gap-1 text-sm font-medium">
             <NavLink to="/" end className={claseEnlace}>
@@ -79,7 +96,13 @@ function App() {
               Entregas
             </NavLink>
             {esAdmin && (
-              <NavLink to="/admin" className={claseEnlace}>
+              <NavLink
+                to="/admin"
+                className={(estado) =>
+                  `${claseEnlace(estado)} ml-3 flex items-center gap-1.5 border border-slate-300`
+                }
+              >
+                <Settings className="w-4 h-4" />
                 Administración
               </NavLink>
             )}

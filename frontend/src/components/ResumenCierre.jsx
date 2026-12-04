@@ -1,5 +1,6 @@
 import DiferenciaCaja from "./DiferenciaCaja";
 import { DENOMINACIONES } from "../utils/denominaciones";
+import { TEXTOS_COMPROBANTES } from "../utils/comprobantes";
 import { formatoPesos } from "../utils/formato";
 
 const hora = (fecha) =>
@@ -19,23 +20,69 @@ const Fila = ({ titulo, valor, fuerte = false }) => (
   </p>
 );
 
-// Foto de un turno ya cerrado: ventas por método, cuadre del efectivo y conteo de billetes
-function ResumenCierre({ turno }) {
+const Bloque = ({ titulo, children }) => (
+  <div className="space-y-1.5 rounded-xl border border-slate-200 p-4">
+    {titulo && (
+      <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">{titulo}</p>
+    )}
+    {children}
+  </div>
+);
+
+// Foto de un turno ya cerrado: apertura, ventas por método, cuadre del efectivo,
+// dinero que quedó en la caja, transferencias y conteo de billetes.
+// destacarFondo: resalta cuánto quedó en la caja (para mostrarlo justo al cerrar)
+function ResumenCierre({ turno, destacarFondo = false }) {
   const conteo = turno.conteo_cierre || {};
   const lineas = DENOMINACIONES.filter((d) => Number(conteo[d.valor]) > 0);
+  const hayFondo = turno.efectivo_deja !== null && turno.efectivo_deja !== undefined;
+  const hayComprobantes = turno.comprobantes_total !== null && turno.comprobantes_total !== undefined;
+  const hayDiferenciaApertura =
+    turno.diferencia_apertura !== null && turno.diferencia_apertura !== undefined;
 
   return (
     <div className="space-y-4">
-      <div className="space-y-1.5 rounded-xl border border-slate-200 p-4">
+      {destacarFondo && hayFondo && (
+        <div className="rounded-xl bg-slate-900 p-4 text-center text-white">
+          <p className="text-xs font-semibold uppercase tracking-wide text-slate-300">
+            Queda en la caja para el siguiente turno
+          </p>
+          <p className="mt-1 text-3xl font-black tabular-nums">{formatoPesos(turno.efectivo_deja)}</p>
+          <p className="mt-1 text-sm text-slate-300">
+            Retiras {formatoPesos(turno.efectivo_retirado || 0)}
+          </p>
+        </div>
+      )}
+
+      <Bloque>
         <Fila titulo="Cajero" valor={turno.usuario_nombre} />
         <Fila titulo="Abierto" valor={hora(turno.abierto_en)} />
         <Fila titulo="Cerrado" valor={turno.cerrado_en ? hora(turno.cerrado_en) : "—"} />
         {turno.cerrado_por && turno.cerrado_por !== turno.usuario_nombre && (
           <Fila titulo="Cerrado por" valor={turno.cerrado_por} />
         )}
-      </div>
+      </Bloque>
 
-      <div className="space-y-1.5 rounded-xl border border-slate-200 p-4">
+      <Bloque titulo="Apertura">
+        <Fila titulo="Base con que abrió" valor={formatoPesos(turno.base_efectivo)} />
+        {hayDiferenciaApertura && (
+          <>
+            <Fila titulo="Debía haber (último cierre)" valor={formatoPesos(turno.base_esperada)} />
+            <div className="flex items-center justify-between">
+              <span className="text-sm text-slate-500">Al abrir</span>
+              <DiferenciaCaja diferencia={turno.diferencia_apertura} />
+            </div>
+          </>
+        )}
+        {turno.nota_apertura && (
+          <p className="rounded-lg bg-amber-50 p-2 text-sm text-amber-800">
+            <span className="font-semibold">Nota de apertura: </span>
+            {turno.nota_apertura}
+          </p>
+        )}
+      </Bloque>
+
+      <Bloque titulo="Ventas">
         <Fila titulo="Facturas" valor={turno.facturas ?? 0} />
         <Fila titulo="Efectivo" valor={formatoPesos(turno.ventas_efectivo || 0)} />
         <Fila titulo="Tarjeta" valor={formatoPesos(turno.ventas_tarjeta || 0)} />
@@ -44,10 +91,9 @@ function ResumenCierre({ turno }) {
         <div className="border-t border-slate-100 pt-1.5">
           <Fila titulo="Total vendido" valor={formatoPesos(turno.total_ventas || 0)} fuerte />
         </div>
-      </div>
+      </Bloque>
 
-      <div className="space-y-1.5 rounded-xl border border-slate-200 p-4">
-        <Fila titulo="Base de apertura" valor={formatoPesos(turno.base_efectivo)} />
+      <Bloque titulo="Efectivo">
         <Fila
           titulo={turno.incluye_base ? "Esperado (base + efectivo)" : "Esperado (solo efectivo vendido)"}
           valor={formatoPesos(turno.efectivo_esperado || 0)}
@@ -57,13 +103,33 @@ function ResumenCierre({ turno }) {
           <span className="text-sm font-semibold text-slate-700">Resultado</span>
           <DiferenciaCaja diferencia={turno.diferencia || 0} />
         </div>
-      </div>
+        {hayFondo && (
+          <div className="border-t border-slate-100 pt-2">
+            <Fila titulo="Dejó en la caja" valor={formatoPesos(turno.efectivo_deja)} fuerte />
+            <Fila titulo="Retiró" valor={formatoPesos(turno.efectivo_retirado || 0)} />
+          </div>
+        )}
+      </Bloque>
+
+      {hayComprobantes && (
+        <Bloque titulo="Transferencias">
+          <Fila titulo="Cobradas" valor={formatoPesos(turno.ventas_transferencia || 0)} />
+          <Fila
+            titulo={`Comprobantes anotados (${turno.comprobantes_cantidad || 0})`}
+            valor={formatoPesos(turno.comprobantes_total || 0)}
+          />
+          <div className="flex items-center justify-between border-t border-slate-100 pt-2">
+            <span className="text-sm font-semibold text-slate-700">Resultado</span>
+            <DiferenciaCaja
+              diferencia={Number(turno.comprobantes_total) - Number(turno.ventas_transferencia || 0)}
+              textos={TEXTOS_COMPROBANTES}
+            />
+          </div>
+        </Bloque>
+      )}
 
       {lineas.length > 0 && (
-        <div className="rounded-xl border border-slate-200 p-4">
-          <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">
-            Efectivo contado
-          </p>
+        <Bloque titulo="Efectivo contado">
           <div className="grid grid-cols-2 gap-x-6 gap-y-1 text-sm">
             {lineas.map((d) => (
               <p key={d.valor} className="flex justify-between">
@@ -76,7 +142,7 @@ function ResumenCierre({ turno }) {
               </p>
             ))}
           </div>
-        </div>
+        </Bloque>
       )}
 
       {turno.notas && (

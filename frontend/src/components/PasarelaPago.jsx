@@ -16,6 +16,7 @@ import {
 import { crearOrden, cancelarOrden, obtenerOrden } from "../API/ordenesApi";
 import { crearFactura } from "../API/facturacionApi"; // NUEVA IMPORTACIÓN
 import { obtenerTurnoActual } from "../API/turnosApi";
+import { useTurno } from "../context/TurnoContext";
 import {
   prepararVenta,
   borrarIntento,
@@ -59,23 +60,9 @@ function Aviso({ exito, titulo, onCerrar, children }) {
 
 // Franja de aviso cuando no hay turno abierto: sin turno el cobro no se puede completar
 function AvisoSinTurno() {
-  const navigate = useNavigate();
-  const [sinTurno, setSinTurno] = useState(false);
+  const { turno, cargando, abrirDialogoAbrir } = useTurno();
 
-  useEffect(() => {
-    let activo = true;
-    const consulta = setTimeout(() => {
-      obtenerTurnoActual()
-        .then((turno) => activo && setSinTurno(!turno))
-        .catch(() => {});
-    }, 0);
-    return () => {
-      activo = false;
-      clearTimeout(consulta);
-    };
-  }, []);
-
-  if (!sinTurno) return null;
+  if (cargando || turno) return null;
 
   return (
     <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-amber-200 bg-amber-50 px-6 py-3 text-sm text-amber-800">
@@ -83,7 +70,7 @@ function AvisoSinTurno() {
         <span className="font-bold">No tienes un turno abierto.</span> Ábrelo para poder cobrar.
       </span>
       <button
-        onClick={() => navigate("/turno")}
+        onClick={abrirDialogoAbrir}
         className="cursor-pointer rounded-lg bg-amber-600 px-4 py-1.5 font-bold text-white hover:bg-amber-700"
       >
         Abrir turno
@@ -364,7 +351,7 @@ function PasarelaPagoVista({
       // dejar pedidos sueltos si el cobro no va a poder completarse.
       if (!(await obtenerTurnoActual())) {
         throw new Error(
-          "No tienes un turno abierto. Abre tu turno (botón «Turno» de arriba) para poder cobrar",
+          "No tienes un turno abierto. Ábrelo desde el menú (Abrir turno) para poder cobrar",
         );
       }
 

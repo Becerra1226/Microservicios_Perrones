@@ -1,17 +1,25 @@
 import { useState, useEffect, useCallback } from "react";
-import { Loader2, Banknote, CreditCard, Smartphone, Receipt, RefreshCw, Wallet } from "lucide-react";
+import {
+  Loader2,
+  Banknote,
+  CreditCard,
+  Smartphone,
+  Receipt,
+  RefreshCw,
+  Wallet,
+  X,
+} from "lucide-react";
 import {
   obtenerTurnoActual,
   obtenerCuadre,
   obtenerMisTurnos,
-  abrirTurno,
-  cerrarTurno,
+  agregarComprobante,
+  borrarComprobante,
 } from "../API/turnosApi";
 import { obtenerMisVentas } from "../API/facturacionApi";
 import { formatoPesos, mensajeDe } from "../utils/formato";
-import { conteoParaEnviar, totalConteo } from "../utils/denominaciones";
-import PanelDenominaciones from "./PanelDenominaciones";
-import FormularioCierre from "./FormularioCierre";
+import { TEXTOS_COMPROBANTES } from "../utils/comprobantes";
+import { useTurno } from "../context/TurnoContext";
 import ResumenCierre from "./ResumenCierre";
 import DiferenciaCaja from "./DiferenciaCaja";
 import Modal from "./admin/Modal";
@@ -29,6 +37,9 @@ const fechaCorta = (fecha) =>
     hour: "2-digit",
     minute: "2-digit",
   });
+
+const soloHora = (fecha) =>
+  new Date(fecha).toLocaleTimeString("es-CO", { hour: "2-digit", minute: "2-digit" });
 
 // Totales por método y lista de facturas de un resumen de ventas
 function VentasDe({ resumen }) {
@@ -99,26 +110,21 @@ function VentasDe({ resumen }) {
   );
 }
 
-// Tarjeta para abrir el turno: base contada por billetes y monedas, o escrita directo
-function AbrirTurno({ onAbierto }) {
-  const [modo, setModo] = useState("contar");
-  const [conteo, setConteo] = useState({});
+// Anotar el valor de cada transferencia (la foto del comprobante queda en el celular del
+// cajero) y ver cuánto suma contra lo cobrado por transferencia.
+function Comprobantes({ comprobantes, cobrado, onCambio }) {
   const [valor, setValor] = useState("");
   const [ocupado, setOcupado] = useState(false);
   const [error, setError] = useState("");
 
-  const base = modo === "contar" ? totalConteo(conteo) : Number(valor || 0);
-
-  const abrir = async () => {
+  const agregar = async (e) => {
+    e.preventDefault();
+    if (!valor || Number(valor) <= 0) return;
     setOcupado(true);
     setError("");
     try {
-      const cuerpo =
-        modo === "contar"
-          ? { conteo: conteoParaEnviar(conteo) }
-          : { base_efectivo: Number(valor || 0) };
-      await abrirTurno(cuerpo);
-      onAbierto();
+      onCambio(await agregarComprobante(Number(valor)));
+      setValor("");
     } catch (err) {
       setError(mensajeDe(err));
     } finally {
@@ -126,66 +132,99 @@ function AbrirTurno({ onAbierto }) {
     }
   };
 
-  const claseModo = (activo) =>
-    `cursor-pointer rounded-lg px-3 py-1.5 text-sm font-medium ${
-      activo ? "bg-slate-900 text-white" : "border border-slate-200 text-slate-600 hover:bg-slate-50"
-    }`;
+  const quitar = async (id) => {
+    setOcupado(true);
+    setError("");
+    try {
+      onCambio(await borrarComprobante(id));
+    } catch (err) {
+      setError(mensajeDe(err));
+    } finally {
+      setOcupado(false);
+    }
+  };
 
   return (
-    <div className="mx-auto max-w-3xl space-y-5 rounded-2xl border border-slate-200 bg-white p-6">
-      <div className="text-center">
-        <Wallet className="mx-auto h-10 w-10 text-slate-400" />
-        <h3 className="mt-2 text-xl font-bold text-slate-900">No tienes un turno abierto</h3>
-        <p className="mt-1 text-sm text-slate-500">
-          Cuenta el efectivo con que empiezas (la base). Sin turno abierto no se puede cobrar.
-        </p>
+    <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="font-bold text-slate-900">Comprobantes de transferencia</h3>
+          <p className="text-sm text-slate-500">
+            Anota el valor de cada transferencia que recibas y se va sumando.
+          </p>
+        </div>
+        <DiferenciaCaja
+          diferencia={comprobantes.total - cobrado}
+          textos={TEXTOS_COMPROBANTES}
+        />
       </div>
 
-      <div className="flex justify-center gap-2">
-        <button type="button" onClick={() => setModo("contar")} className={claseModo(modo === "contar")}>
-          Contar billetes y monedas
+      <form onSubmit={agregar} className="flex gap-2">
+        <input
+          type="text"
+          inputMode="numeric"
+          value={valor}
+          onChange={(e) => setValor(e.target.value.replace(/\D/g, ""))}
+          placeholder="Valor de la transferencia"
+          disabled={ocupado}
+          aria-label="Valor de la transferencia"
+          className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 text-lg font-bold"
+        />
+        <button
+          type="submit"
+          disabled={ocupado || !valor}
+          className="cursor-pointer rounded-lg bg-slate-900 px-5 py-2 text-sm font-bold text-white hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          Agregar
         </button>
-        <button type="button" onClick={() => setModo("valor")} className={claseModo(modo === "valor")}>
-          Escribir el valor
-        </button>
-      </div>
-
-      {modo === "contar" ? (
-        <PanelDenominaciones conteo={conteo} onChange={setConteo} deshabilitado={ocupado} />
-      ) : (
-        <label className="mx-auto block max-w-xs text-sm font-medium text-slate-700">
-          Base de efectivo ($)
-          <input
-            type="text"
-            inputMode="numeric"
-            value={valor}
-            onChange={(e) => setValor(e.target.value.replace(/\D/g, ""))}
-            placeholder="0"
-            disabled={ocupado}
-            className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-lg font-bold"
-          />
-        </label>
+      </form>
+      {valor && (
+        <p className="-mt-2 text-sm text-slate-400">= {formatoPesos(Number(valor))}</p>
       )}
 
       {error && (
-        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-sm text-red-700">
           {error}
         </div>
       )}
 
-      <button
-        onClick={abrir}
-        disabled={ocupado}
-        className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-slate-900 py-3 font-bold text-white hover:bg-slate-700 disabled:opacity-60"
-      >
-        {ocupado && <Loader2 className="h-5 w-5 animate-spin" />}
-        Abrir turno con base de {formatoPesos(base)}
-      </button>
+      {comprobantes.lista.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {comprobantes.lista.map((c) => (
+            <span
+              key={c.id}
+              className="flex items-center gap-2 rounded-full border border-slate-200 bg-slate-50 py-1 pl-3 pr-1 text-sm"
+            >
+              <span className="font-semibold text-slate-800">{formatoPesos(c.valor)}</span>
+              <span className="text-xs text-slate-400">{soloHora(c.creado_en)}</span>
+              <button
+                type="button"
+                onClick={() => quitar(c.id)}
+                disabled={ocupado}
+                aria-label={`Quitar comprobante de ${c.valor}`}
+                className="cursor-pointer rounded-full p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700 disabled:opacity-50"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+
+      <p className="flex justify-between border-t border-slate-100 pt-3 text-sm">
+        <span className="text-slate-500">
+          Anotados ({comprobantes.cantidad}) <span className="text-slate-300">·</span> Cobrado por transferencia
+        </span>
+        <span className="font-bold tabular-nums text-slate-900">
+          {formatoPesos(comprobantes.total)} <span className="text-slate-300">/</span> {formatoPesos(cobrado)}
+        </span>
+      </p>
     </div>
   );
 }
 
 function Turno() {
+  const { abrirDialogoAbrir, abrirDialogoCerrar } = useTurno();
   const [estado, setEstado] = useState({
     cargando: true,
     error: "",
@@ -195,9 +234,6 @@ function Turno() {
     historial: [],
   });
   const [vista, setVista] = useState("turno"); // "turno" | "hoy"
-  const [cerrando, setCerrando] = useState(false);
-  const [cierre, setCierre] = useState({ ocupado: false, error: "" });
-  const [turnoCerrado, setTurnoCerrado] = useState(null);
   const [detalle, setDetalle] = useState(null);
 
   const cargar = useCallback(async () => {
@@ -216,21 +252,13 @@ function Turno() {
 
   useEffect(() => {
     const primeraCarga = setTimeout(cargar, 0);
-    return () => clearTimeout(primeraCarga);
+    // Si se abre o se cierra el turno desde el menú, esta pantalla se actualiza sola
+    window.addEventListener("turno-cambiado", cargar);
+    return () => {
+      clearTimeout(primeraCarga);
+      window.removeEventListener("turno-cambiado", cargar);
+    };
   }, [cargar]);
-
-  const confirmarCierre = async (cuerpo) => {
-    setCierre({ ocupado: true, error: "" });
-    try {
-      const cerrado = await cerrarTurno(cuerpo);
-      setCerrando(false);
-      setTurnoCerrado(cerrado);
-      setCierre({ ocupado: false, error: "" });
-      cargar();
-    } catch (err) {
-      setCierre({ ocupado: false, error: mensajeDe(err) });
-    }
-  };
 
   const { cargando, error, turno, cuadre, hoy, historial } = estado;
 
@@ -243,6 +271,7 @@ function Turno() {
   }
 
   const cerrados = historial.filter((t) => t.estado === "CERRADO");
+  const porMetodo = cuadre?.resumen.por_metodo;
 
   return (
     <div className="space-y-6">
@@ -252,9 +281,7 @@ function Turno() {
             <Wallet className="h-6 w-6" />
             Mi turno
           </h2>
-          <p className="mt-1 text-sm text-slate-500">
-            Abre y cierra tu caja y consulta lo que has vendido
-          </p>
+          <p className="mt-1 text-sm text-slate-500">Tu caja y lo que has vendido</p>
         </div>
         <button
           onClick={cargar}
@@ -271,34 +298,85 @@ function Turno() {
         </div>
       )}
 
-      {!turno && <AbrirTurno onAbierto={cargar} />}
+      {!turno && (
+        <div className="mx-auto max-w-md space-y-4 rounded-2xl border border-slate-200 bg-white p-8 text-center">
+          <Wallet className="mx-auto h-12 w-12 text-slate-300" />
+          <div>
+            <h3 className="text-xl font-bold text-slate-900">No tienes un turno abierto</h3>
+            <p className="mt-1 text-sm text-slate-500">Ábrelo para poder cobrar.</p>
+          </div>
+          <button
+            onClick={abrirDialogoAbrir}
+            className="w-full cursor-pointer rounded-xl bg-slate-900 py-3 font-bold text-white hover:bg-slate-700"
+          >
+            Abrir turno
+          </button>
+        </div>
+      )}
 
       {turno && cuadre && (
-        <div className="space-y-4 rounded-2xl border border-emerald-200 bg-emerald-50/50 p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <p className="flex items-center gap-2 font-bold text-emerald-800">
-                <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
-                Turno abierto desde {fechaCorta(turno.abierto_en)}
-              </p>
-              <p className="text-sm text-slate-600">
-                Base de apertura {formatoPesos(turno.base_efectivo)} · Efectivo esperado en caja{" "}
-                <span className="font-bold text-slate-900">
-                  {formatoPesos(cuadre.esperado_con_base)}
-                </span>
-              </p>
-            </div>
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/60 px-5 py-4">
+            <p className="flex items-center gap-2 font-bold text-emerald-800">
+              <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
+              Turno abierto desde {fechaCorta(turno.abierto_en)}
+            </p>
             <button
-              onClick={() => {
-                setCierre({ ocupado: false, error: "" });
-                setCerrando(true);
-              }}
+              onClick={abrirDialogoCerrar}
               className="cursor-pointer rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-700"
             >
               Cerrar turno
             </button>
           </div>
-        </div>
+
+          <div className="grid gap-3 md:grid-cols-3">
+            <div className="rounded-xl border border-slate-200 bg-white p-4">
+              <p className="flex items-center gap-2 text-sm text-slate-500">
+                <Banknote className="h-4 w-4" /> Efectivo que debe haber en caja
+              </p>
+              <p className="mt-1 text-2xl font-black text-slate-900">
+                {formatoPesos(cuadre.esperado_con_base)}
+              </p>
+              <p className="mt-1 text-xs text-slate-400">
+                Base {formatoPesos(turno.base_efectivo)} + vendido en efectivo{" "}
+                {formatoPesos(porMetodo.EFECTIVO.total)}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-4">
+              <p className="flex items-center gap-2 text-sm text-slate-500">
+                <Smartphone className="h-4 w-4" /> Transferencias cobradas
+              </p>
+              <p className="mt-1 text-2xl font-black text-slate-900">
+                {formatoPesos(porMetodo.TRANSFERENCIA.total)}
+              </p>
+              <p className="mt-1 text-xs text-slate-400">
+                Comprobantes anotados {formatoPesos(cuadre.comprobantes.total)}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-4">
+              <p className="flex items-center gap-2 text-sm text-slate-500">
+                <CreditCard className="h-4 w-4" /> Tarjeta
+              </p>
+              <p className="mt-1 text-2xl font-black text-slate-900">
+                {formatoPesos(porMetodo.TARJETA.total)}
+              </p>
+              <p className="mt-1 text-xs text-slate-400">
+                {porMetodo.TARJETA.pagos} pago{porMetodo.TARJETA.pagos === 1 ? "" : "s"}
+              </p>
+            </div>
+          </div>
+
+          <Comprobantes
+            comprobantes={cuadre.comprobantes}
+            cobrado={porMetodo.TRANSFERENCIA.total}
+            onCambio={(comprobantes) =>
+              setEstado((anterior) => ({
+                ...anterior,
+                cuadre: { ...anterior.cuadre, comprobantes },
+              }))
+            }
+          />
+        </>
       )}
 
       {(turno || hoy) && (
@@ -343,7 +421,7 @@ function Turno() {
                 <tr>
                   <th className="px-4 py-3">Abierto</th>
                   <th className="px-4 py-3 text-right">Vendido</th>
-                  <th className="px-4 py-3 text-right">Contado</th>
+                  <th className="px-4 py-3 text-right">Quedó en caja</th>
                   <th className="px-4 py-3 text-right">Resultado</th>
                 </tr>
               </thead>
@@ -356,7 +434,9 @@ function Turno() {
                   >
                     <td className="px-4 py-3">{fechaCorta(t.abierto_en)}</td>
                     <td className="px-4 py-3 text-right">{formatoPesos(t.total_ventas || 0)}</td>
-                    <td className="px-4 py-3 text-right">{formatoPesos(t.efectivo_contado || 0)}</td>
+                    <td className="px-4 py-3 text-right">
+                      {t.efectivo_deja === null ? "—" : formatoPesos(t.efectivo_deja)}
+                    </td>
                     <td className="px-4 py-3 text-right">
                       <DiferenciaCaja diferencia={t.diferencia || 0} />
                     </td>
@@ -366,30 +446,6 @@ function Turno() {
             </table>
           </div>
         </section>
-      )}
-
-      {cerrando && turno && cuadre && (
-        <Modal
-          titulo="Cerrar turno"
-          ancho="max-w-3xl"
-          ocupado={cierre.ocupado}
-          onCerrar={() => setCerrando(false)}
-        >
-          <FormularioCierre
-            turno={turno}
-            ventasEfectivo={cuadre.resumen.por_metodo.EFECTIVO.total}
-            ocupado={cierre.ocupado}
-            error={cierre.error}
-            onConfirmar={confirmarCierre}
-            onCancelar={() => setCerrando(false)}
-          />
-        </Modal>
-      )}
-
-      {turnoCerrado && (
-        <Modal titulo="Turno cerrado" onCerrar={() => setTurnoCerrado(null)}>
-          <ResumenCierre turno={turnoCerrado} />
-        </Modal>
       )}
 
       {detalle && (

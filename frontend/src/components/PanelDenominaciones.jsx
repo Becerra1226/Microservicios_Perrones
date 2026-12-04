@@ -21,13 +21,13 @@ function PanelDenominaciones({ conteo, onChange, deshabilitado = false }) {
         <Icono className="h-4 w-4" />
         {titulo}
       </p>
-      <div className="space-y-1.5">
+      <div className="space-y-1">
         {DENOMINACIONES.filter((d) => d.tipo === tipo).map(({ valor }) => {
           const cantidad = cantidadDe(valor);
           return (
             <div
               key={valor}
-              className={`flex items-center gap-2 rounded-lg border px-2 py-1.5 ${
+              className={`flex items-center gap-2 rounded-lg border px-2 py-1 ${
                 cantidad > 0 ? "border-slate-300 bg-slate-50" : "border-slate-200 bg-white"
               }`}
             >
@@ -39,7 +39,7 @@ function PanelDenominaciones({ conteo, onChange, deshabilitado = false }) {
                 disabled={deshabilitado || cantidad === 0}
                 onClick={() => cambiar(valor, cantidad - 1)}
                 aria-label={`Quitar uno de ${valor}`}
-                className="cursor-pointer rounded-md border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
+                className="cursor-pointer rounded-md border border-slate-200 p-1 text-slate-600 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <Minus className="h-4 w-4" />
               </button>
@@ -52,14 +52,14 @@ function PanelDenominaciones({ conteo, onChange, deshabilitado = false }) {
                 onChange={(e) => cambiar(valor, e.target.value.replace(/\D/g, ""))}
                 onFocus={(e) => e.target.select()}
                 aria-label={`Cantidad de ${valor}`}
-                className="w-16 rounded-md border border-slate-300 px-2 py-1.5 text-center text-sm font-semibold"
+                className="w-16 rounded-md border border-slate-300 px-2 py-1 text-center text-sm font-semibold"
               />
               <button
                 type="button"
                 disabled={deshabilitado}
                 onClick={() => cambiar(valor, cantidad + 1)}
                 aria-label={`Agregar uno de ${valor}`}
-                className="cursor-pointer rounded-md border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
+                className="cursor-pointer rounded-md border border-slate-200 p-1 text-slate-600 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <Plus className="h-4 w-4" />
               </button>
@@ -74,8 +74,8 @@ function PanelDenominaciones({ conteo, onChange, deshabilitado = false }) {
   );
 
   return (
-    <div className="space-y-4">
-      <div className="grid gap-5 md:grid-cols-2">
+    <div className="space-y-3">
+      <div className="grid gap-4 md:grid-cols-2">
         {grupo("billete", "Billetes", Banknote)}
         {grupo("moneda", "Monedas", Coins)}
       </div>

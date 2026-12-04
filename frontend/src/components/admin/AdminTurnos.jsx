@@ -1,6 +1,10 @@
 import { useState, useEffect, useCallback } from "react";
 import { Loader2, Wallet } from "lucide-react";
-import { listarTurnos, cerrarTurnoComoAdmin } from "../../API/turnosApi";
+import {
+  listarTurnos,
+  cerrarTurnoComoAdmin,
+  obtenerComprobantesDeTurno,
+} from "../../API/turnosApi";
 import { obtenerVentasDelTurno } from "../../API/facturacionApi";
 import { formatoPesos, mensajeDe, fechaLocal } from "../../utils/formato";
 import Modal from "./Modal";
@@ -20,6 +24,7 @@ const fechaCorta = (fecha) =>
 // lo vendido hasta ahora y deja cerrarlo (por ejemplo, si el cajero se fue sin cerrar).
 function DetalleTurno({ turno, onCerrado }) {
   const [ventas, setVentas] = useState(null);
+  const [comprobantes, setComprobantes] = useState(null);
   const [error, setError] = useState("");
   const [cerrando, setCerrando] = useState(false);
   const [cierre, setCierre] = useState({ ocupado: false, error: "" });
@@ -27,8 +32,12 @@ function DetalleTurno({ turno, onCerrado }) {
   useEffect(() => {
     let activo = true;
     const carga = setTimeout(() => {
-      obtenerVentasDelTurno(turno.id)
-        .then((datos) => activo && setVentas(datos))
+      Promise.all([obtenerVentasDelTurno(turno.id), obtenerComprobantesDeTurno(turno.id)])
+        .then(([datos, anotados]) => {
+          if (!activo) return;
+          setVentas(datos);
+          setComprobantes(anotados);
+        })
         .catch((err) => activo && setError(mensajeDe(err)));
     }, 0);
     return () => {
@@ -55,7 +64,7 @@ function DetalleTurno({ turno, onCerrado }) {
     );
   }
 
-  if (!ventas) {
+  if (!ventas || !comprobantes) {
     return (
       <div className="flex justify-center py-10 text-slate-400">
         <Loader2 className="h-8 w-8 animate-spin" />
@@ -68,6 +77,8 @@ function DetalleTurno({ turno, onCerrado }) {
       <FormularioCierre
         turno={turno}
         ventasEfectivo={ventas.por_metodo.EFECTIVO.total}
+        transferenciasCobradas={ventas.por_metodo.TRANSFERENCIA.total}
+        comprobantes={comprobantes}
         ocupado={cierre.ocupado}
         error={cierre.error}
         onConfirmar={confirmarCierre}
@@ -90,7 +101,8 @@ function DetalleTurno({ turno, onCerrado }) {
             <span className="font-bold text-slate-900">{formatoPesos(ventas.total)}</span> (efectivo{" "}
             {formatoPesos(ventas.por_metodo.EFECTIVO.total)}, tarjeta{" "}
             {formatoPesos(ventas.por_metodo.TARJETA.total)}, transferencia{" "}
-            {formatoPesos(ventas.por_metodo.TRANSFERENCIA.total)})
+            {formatoPesos(ventas.por_metodo.TRANSFERENCIA.total)}). Comprobantes anotados{" "}
+            {formatoPesos(comprobantes.total)} ({comprobantes.cantidad}).
           </p>
           <button
             onClick={() => setCerrando(true)}
@@ -260,13 +272,14 @@ function AdminTurnos() {
                   <th className="px-4 py-3 text-right">Base</th>
                   <th className="px-4 py-3 text-right">Vendido</th>
                   <th className="px-4 py-3 text-right">Contado</th>
+                  <th className="px-4 py-3 text-right">Dejó en caja</th>
                   <th className="px-4 py-3 text-right">Resultado</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {turnos.length === 0 && (
                   <tr>
-                    <td colSpan={7} className="px-4 py-10 text-center text-slate-400">
+                    <td colSpan={8} className="px-4 py-10 text-center text-slate-400">
                       <Wallet className="mx-auto mb-2 h-8 w-8 opacity-30" />
                       No hay turnos en este rango
                     </td>
@@ -279,7 +292,17 @@ function AdminTurnos() {
                     className="cursor-pointer hover:bg-slate-50"
                   >
                     <td className="px-4 py-3 font-semibold">{t.usuario_nombre}</td>
-                    <td className="px-4 py-3 text-slate-600">{fechaCorta(t.abierto_en)}</td>
+                    <td className="px-4 py-3 text-slate-600">
+                      {fechaCorta(t.abierto_en)}
+                      {t.diferencia_apertura !== null && t.diferencia_apertura !== 0 && (
+                        <span
+                          className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-xs font-semibold text-amber-700"
+                          title={t.nota_apertura || "Abrió con una base distinta a la que quedó"}
+                        >
+                          base distinta
+                        </span>
+                      )}
+                    </td>
                     <td className="px-4 py-3 text-slate-600">
                       {t.cerrado_en ? fechaCorta(t.cerrado_en) : "—"}
                     </td>
@@ -289,6 +312,11 @@ function AdminTurnos() {
                     </td>
                     <td className="px-4 py-3 text-right">
                       {t.estado === "CERRADO" ? formatoPesos(t.efectivo_contado || 0) : "—"}
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      {t.estado === "CERRADO" && t.efectivo_deja !== null
+                        ? formatoPesos(t.efectivo_deja)
+                        : "—"}
                     </td>
                     <td className="px-4 py-3 text-right">
                       {t.estado === "CERRADO" ? (

@@ -82,5 +82,5 @@ CREATE TABLE `solicitudes` (
   KEY `idx_solicitud_turno` (`turno_id`),
   KEY `idx_solicitud_devuelto_turno` (`devuelto_turno_id`),
   KEY `idx_solicitud_usuario` (`solicitado_por_id`),
-  CONSTRAINT `fk_solicitud_factura` FOREIGN KEY (`factura_id`) REFERENCES `facturas` (`id`) ON DELETE CASCADE
+  CONSTRAINT `fk_solicitud_factura` FOREIGN KEY (`factura_id`) REFERENCES `facturas` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;

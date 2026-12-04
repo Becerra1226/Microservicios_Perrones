@@ -904,6 +904,7 @@ $idsT = ($script:turnosCreados | Sort-Object -Unique) -join ","
 $sql = @()
 $sql += "SET NAMES utf8mb4;"
 if ($idsF) { $sql += "DELETE FROM facturacion.solicitudes WHERE factura_id IN ($idsF);" }
+if ($idsO) { $sql += "DELETE s FROM facturacion.solicitudes s JOIN facturacion.facturas f ON f.id = s.factura_id WHERE f.orden_id IN ($idsO);" }
 if ($idsF) { $sql += "DELETE FROM facturacion.pagos WHERE factura_id IN ($idsF);" }
 if ($idsF) { $sql += "DELETE FROM facturacion.facturas WHERE id IN ($idsF);" }
 if ($idsO) { $sql += "DELETE FROM facturacion.facturas WHERE orden_id IN ($idsO);" }

@@ -128,11 +128,16 @@ function validarTexto(valor, nombre) {
   return { texto: valor.trim() || null };
 }
 
-// El total que el cajero lee en el cierre del datáfono. Es opcional. Devuelve { total }
-// (null si no se dio) o { error }.
+// El total que el cajero lee en el cierre del datáfono. Es OBLIGATORIO (quien revisa los cuadres
+// lo necesita para comparar); si no hubo ventas con tarjeta se escribe 0. Devuelve { total } o { error }.
 function validarDatafono(cuerpo) {
   const valor = cuerpo.datafono_total;
-  if (valor === undefined || valor === null || valor === "") return { total: null };
+  if (valor === undefined || valor === null || valor === "") {
+    return {
+      error:
+        "Escribe el total que dice el datáfono (si no hubo ventas con tarjeta, escribe 0)",
+    };
+  }
 
   const total = aPesos(valor);
   if (!(total >= 0 && total <= MAX_PESOS)) {

@@ -613,9 +613,11 @@ if (($lt.Status -eq 200) -and $lt.Data.token) {
       Check "incluye_base que no es verdadero/falso -> 400" ((Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{}; incluye_base = "si" } $tt $null).Status -eq 400)
       Check "los rechazos no cerraron el turno" ($null -ne (Invoke-Api "GET" "$TurnosUrl/turnos/actual" $null $tt $null).Data.turno)
 
-      Check "cerrar sin decir cuanto se deja en caja -> 400" ((Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{ "100000" = 1 }; incluye_base = $true } $tt $null).Status -eq 400)
-      Check "dejar mas de lo contado -> 400" ((Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{ "100000" = 1 }; deja_en_caja = 100001 } $tt $null).Status -eq 400)
-      Check "dejar un valor con decimales -> 400" ((Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{ "100000" = 1 }; deja_en_caja = 100.5 } $tt $null).Status -eq 400)
+      Check "cerrar sin decir cuanto se deja en caja -> 400" ((Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{ "100000" = 1 }; incluye_base = $true; datafono_total = 0 } $tt $null).Status -eq 400)
+      Check "dejar mas de lo contado -> 400" ((Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{ "100000" = 1 }; deja_en_caja = 100001; datafono_total = 0 } $tt $null).Status -eq 400)
+      Check "dejar un valor con decimales -> 400" ((Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{ "100000" = 1 }; deja_en_caja = 100.5; datafono_total = 0 } $tt $null).Status -eq 400)
+      Check "datafono: sin el total (obligatorio) -> 400" ((Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{ "100000" = 1 }; incluye_base = $true; deja_en_caja = 50000 } $tt $null).Status -eq 400)
+      Check "datafono: total vacio -> 400" ((Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{ "100000" = 1 }; incluye_base = $true; deja_en_caja = 50000; datafono_total = "" } $tt $null).Status -eq 400)
       Check "datafono: total negativo -> 400" ((Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{ "100000" = 1 }; deja_en_caja = 0; datafono_total = -1 } $tt $null).Status -eq 400)
       Check "datafono: total con decimales -> 400" ((Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{ "100000" = 1 }; deja_en_caja = 0; datafono_total = 10.5 } $tt $null).Status -eq 400)
       Check "los rechazos de deja_en_caja y datafono no cerraron el turno" ($null -ne (Invoke-Api "GET" "$TurnosUrl/turnos/actual" $null $tt $null).Data.turno)
@@ -664,7 +666,7 @@ if (($lt.Status -eq 200) -and $lt.Data.token) {
         $turno2 = [int64]$ab2.Data.turno.id
         $script:turnosCreados += $turno2
         Check "queda guardada la diferencia (-49000), lo esperado y la nota" (([int64]$ab2.Data.turno.diferencia_apertura -eq -49000) -and ([int64]$ab2.Data.turno.base_esperada -eq 50000) -and ($ab2.Data.turno.nota_apertura -eq "empezo con menos, prueba automatica"))
-        $cierreAdmin = Invoke-Api "POST" "$TurnosUrl/turnos/$turno2/cerrar" @{ conteo = @{}; incluye_base = $false; deja_en_caja = 0 } $token $null
+        $cierreAdmin = Invoke-Api "POST" "$TurnosUrl/turnos/$turno2/cerrar" @{ conteo = @{}; incluye_base = $false; deja_en_caja = 0; datafono_total = 0 } $token $null
         Check "ADMIN cierra el turno de otro -> 200" (($cierreAdmin.Status -eq 200) -and ($cierreAdmin.Data.turno.estado -eq "CERRADO")) ("estado " + $cierreAdmin.Status + " " + $cierreAdmin.Text)
         Check "cerrar un turno ya cerrado -> 409" ((Invoke-Api "POST" "$TurnosUrl/turnos/$turno2/cerrar" @{ conteo = @{} } $token $null).Status -eq 409)
         # lo ultimo que se dejo fue 0: abrir con 0 no pide nota
@@ -673,7 +675,7 @@ if (($lt.Status -eq 200) -and $lt.Data.token) {
         if ($ab3.Status -eq 201) {
           $turno3 = [int64]$ab3.Data.turno.id
           $script:turnosCreados += $turno3
-          $null = Invoke-Api "POST" "$TurnosUrl/turnos/$turno3/cerrar" @{ conteo = @{}; incluye_base = $false; deja_en_caja = 0 } $token $null
+          $null = Invoke-Api "POST" "$TurnosUrl/turnos/$turno3/cerrar" @{ conteo = @{}; incluye_base = $false; deja_en_caja = 0; datafono_total = 0 } $token $null
         }
       }
     }
@@ -710,7 +712,7 @@ Check "ninguna mesa tiene dos ordenes abiertas" ($mesasDobles.Count -eq 0) ("mes
 
 # Si la prueba abrio un turno para el ADMIN, se cierra (las ventas de prueba se borran con -Limpiar)
 if ($script:turnoPropio) {
-  $cp = Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{}; incluye_base = $true; deja_en_caja = 0; notas = "Turno de prueba (verificar_flujo)" } $token $null
+  $cp = Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{}; incluye_base = $true; deja_en_caja = 0; datafono_total = 0; notas = "Turno de prueba (verificar_flujo)" } $token $null
   Check "se cerro el turno de prueba del ADMIN" ($cp.Status -eq 200) ("estado " + $cp.Status + " " + $cp.Text)
 }
 

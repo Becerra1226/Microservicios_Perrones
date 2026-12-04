@@ -116,11 +116,30 @@ async function getFechaHoy() {
   return filas[0].hoy;
 }
 
-// Resumen de ventas entre dos fechas (ambas incluidas, formato YYYY-MM-DD):
-// totales, total por método de pago y la lista de facturas.
-async function getResumenVentas(desde, hasta) {
-  const rango = "f.fecha_facturacion >= ? AND f.fecha_facturacion < DATE_ADD(?, INTERVAL 1 DAY)";
-  const valores = [desde, hasta];
+// Resumen de ventas con filtros opcionales (todos los que se den se combinan con AND):
+//   desde / hasta (YYYY-MM-DD, ambas incluidas), turnoId, usuarioId.
+// Devuelve totales, total por método de pago y la lista de facturas (máx. 500).
+async function getResumen({ desde, hasta, turnoId, usuarioId }) {
+  const condiciones = [];
+  const valores = [];
+
+  if (desde !== undefined && hasta !== undefined) {
+    condiciones.push(
+      "f.fecha_facturacion >= ? AND f.fecha_facturacion < DATE_ADD(?, INTERVAL 1 DAY)",
+    );
+    valores.push(desde, hasta);
+  }
+  if (turnoId !== undefined) {
+    condiciones.push("f.turno_id = ?");
+    valores.push(turnoId);
+  }
+  if (usuarioId !== undefined) {
+    condiciones.push("f.usuario_id = ?");
+    valores.push(usuarioId);
+  }
+
+  // Sin ningún filtro no se devuelve nada (evita sumar toda la historia por error)
+  const where = condiciones.length > 0 ? condiciones.join(" AND ") : "1 = 0";
 
   const [totales] = await conection.query(
     `SELECT COUNT(*) AS facturas,
@@ -128,7 +147,7 @@ async function getResumenVentas(desde, hasta) {
             COALESCE(SUM(f.propina), 0) AS propinas,
             COALESCE(SUM(f.total), 0) AS total
      FROM facturas f
-     WHERE ${rango}`,
+     WHERE ${where}`,
     valores,
   );
 
@@ -136,7 +155,7 @@ async function getResumenVentas(desde, hasta) {
     `SELECT p.metodo_pago, COALESCE(SUM(p.valor), 0) AS total, COUNT(*) AS pagos
      FROM pagos p
      JOIN facturas f ON f.id = p.factura_id
-     WHERE ${rango}
+     WHERE ${where}
      GROUP BY p.metodo_pago
      ORDER BY p.metodo_pago`,
     valores,
@@ -145,7 +164,7 @@ async function getResumenVentas(desde, hasta) {
   const [lista] = await conection.query(
     `SELECT f.id, f.codigo, f.orden_id, f.subtotal, f.propina, f.total, f.fecha_facturacion
      FROM facturas f
-     WHERE ${rango}
+     WHERE ${where}
      ORDER BY f.fecha_facturacion DESC
      LIMIT 500`,
     valores,
@@ -154,9 +173,21 @@ async function getResumenVentas(desde, hasta) {
   return { totales: totales[0], porMetodo, lista };
 }
 
+// Resumen de ventas entre dos fechas (ambas incluidas, formato YYYY-MM-DD)
+const getResumenVentas = (desde, hasta) => getResumen({ desde, hasta });
+
 async function emitirFactura(datos, { confirmarExterno, deshacerExterno }) {
-  const { orden_id, subtotal, propina, total, pagos, idempotencyKey, endpoint } =
-    datos;
+  const {
+    orden_id,
+    turno_id,
+    usuario_id,
+    subtotal,
+    propina,
+    total,
+    pagos,
+    idempotencyKey,
+    endpoint,
+  } = datos;
 
   const conexion = await conection.getConnection();
   let externoConfirmado = false;
@@ -178,10 +209,12 @@ async function emitirFactura(datos, { confirmarExterno, deshacerExterno }) {
     try {
       [factura] = await conexion.query(
         `INSERT INTO facturas
-            (orden_id, codigo, subtotal, propina, total)
-            VALUES (?, ?, ?, ?, ?)`,
+            (orden_id, turno_id, usuario_id, codigo, subtotal, propina, total)
+            VALUES (?, ?, ?, ?, ?, ?, ?)`,
         [
           orden_id,
+          turno_id,
+          usuario_id,
           `TMP-${randomBytes(8).toString("hex")}`,
           subtotal,
           propina,
@@ -240,6 +273,7 @@ module.exports = {
   getFacturaById,
   getFacturaByOrdenId,
   getFechaHoy,
+  getResumen,
   getResumenVentas,
   emitirFactura,
   ClaveDuplicadaError,

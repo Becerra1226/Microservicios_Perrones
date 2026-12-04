@@ -124,6 +124,27 @@ async function marcarOrdenPagada(orden_id, authorization, subtotal) {
   }
 }
 
+// Turno abierto de quien cobra (MS Turnos). Sin turno abierto no se puede cobrar:
+// así todo el dinero queda dentro de un cierre de caja.
+async function obtenerTurnoAbierto(authorization) {
+  try {
+    const respuesta = await axios.get(`${process.env.TURNOS_URL}/turnos/actual`, {
+      headers: { Authorization: authorization },
+      timeout: 5000,
+    });
+    return respuesta.data?.turno || null;
+  } catch (error) {
+    if (error.response?.status === 401) {
+      throw new ErrorDeServicio(401, "La sesión expiró, inicia sesión de nuevo");
+    }
+    if (!error.response) {
+      throw new ErrorDeServicio(503, "El servicio de turnos no está disponible");
+    }
+    console.error(error.response?.data || error.message);
+    throw new ErrorDeServicio(502, "Error al consultar el turno");
+  }
+}
+
 // =====================================
 // Obtener todas las facturas
 // =====================================
@@ -284,11 +305,25 @@ router.post("/facturas", idempotencyMiddleware, async (req, res) => {
     }
 
     // =====================================
+    // Hay que tener un turno abierto para cobrar
+    // =====================================
+    const turno = await obtenerTurnoAbierto(authorization);
+
+    if (!turno) {
+      return res.status(409).json({
+        error: "No tienes un turno abierto. Abre tu turno para poder cobrar",
+        codigo: "SIN_TURNO",
+      });
+    }
+
+    // =====================================
     // Emitir factura (transacción) y marcar la orden como pagada
     // =====================================
     const respuesta = await facturacionModel.emitirFactura(
       {
         orden_id,
+        turno_id: turno.id,
+        usuario_id: req.usuario.sub,
         subtotal,
         propina: valorPropina,
         total,
@@ -355,6 +390,38 @@ router.post("/facturas", idempotencyMiddleware, async (req, res) => {
 // GET /reportes/resumen?desde=YYYY-MM-DD&hasta=YYYY-MM-DD
 // Sin fechas: el dia de hoy. Con solo "desde": solo ese dia. Con las dos: el rango completo.
 // =========================================
+// Da forma al resumen que devuelve el modelo: todos los métodos aparecen, aunque no
+// hayan tenido ventas, y los valores salen como números.
+function formatearResumen({ totales, porMetodo, lista }) {
+  const metodos = {};
+  for (const metodo of METODOS_VALIDOS) {
+    metodos[metodo] = { total: 0, pagos: 0 };
+  }
+  for (const fila of porMetodo) {
+    metodos[fila.metodo_pago] = {
+      total: Number(fila.total),
+      pagos: Number(fila.pagos),
+    };
+  }
+
+  return {
+    facturas: Number(totales.facturas),
+    subtotal: Number(totales.subtotal),
+    propinas: Number(totales.propinas),
+    total: Number(totales.total),
+    por_metodo: metodos,
+    lista: lista.map((f) => ({
+      id: Number(f.id),
+      codigo: f.codigo,
+      orden_id: Number(f.orden_id),
+      subtotal: Number(f.subtotal),
+      propina: Number(f.propina),
+      total: Number(f.total),
+      fecha_facturacion: f.fecha_facturacion,
+    })),
+  };
+}
+
 const MAX_DIAS_REPORTE = 366;
 
 // Valida un texto YYYY-MM-DD y que sea una fecha real (no 2026-02-31)
@@ -391,43 +458,68 @@ router.get("/reportes/resumen", requireRol("ADMIN"), async (req, res) => {
       });
     }
 
-    const { totales, porMetodo, lista } = await facturacionModel.getResumenVentas(desde, hasta);
+    const resumen = await facturacionModel.getResumenVentas(desde, hasta);
 
-    // Todos los métodos aparecen, aunque no hayan tenido ventas
-    const metodos = {};
-    for (const metodo of METODOS_VALIDOS) {
-      metodos[metodo] = { total: 0, pagos: 0 };
-    }
-    for (const fila of porMetodo) {
-      metodos[fila.metodo_pago] = {
-        total: Number(fila.total),
-        pagos: Number(fila.pagos),
-      };
-    }
-
-    res.json({
-      desde,
-      hasta,
-      facturas: Number(totales.facturas),
-      subtotal: Number(totales.subtotal),
-      propinas: Number(totales.propinas),
-      total: Number(totales.total),
-      por_metodo: metodos,
-      lista: lista.map((f) => ({
-        id: Number(f.id),
-        codigo: f.codigo,
-        orden_id: Number(f.orden_id),
-        subtotal: Number(f.subtotal),
-        propina: Number(f.propina),
-        total: Number(f.total),
-        fecha_facturacion: f.fecha_facturacion,
-      })),
-    });
+    res.json({ desde, hasta, ...formatearResumen(resumen) });
   } catch (error) {
     console.error(error);
 
     res.status(500).json({
       error: "Error al obtener el resumen de ventas",
+    });
+  }
+});
+
+// =========================================
+// Ventas de un turno
+// GET /reportes/turno/:id
+// El ADMIN ve cualquier turno; un cajero solo las facturas que cobró él.
+// =========================================
+router.get("/reportes/turno/:id", async (req, res) => {
+  try {
+    const turnoId = aPesos(req.params.id);
+
+    if (!(turnoId > 0)) {
+      return res.status(400).json({ error: "Id de turno inválido" });
+    }
+
+    const filtro = { turnoId };
+    if (req.usuario.rol !== "ADMIN") {
+      filtro.usuarioId = req.usuario.sub;
+    }
+
+    const resumen = await facturacionModel.getResumen(filtro);
+
+    res.json({ turno_id: turnoId, ...formatearResumen(resumen) });
+  } catch (error) {
+    console.error(error);
+
+    res.status(500).json({
+      error: "Error al obtener las ventas del turno",
+    });
+  }
+});
+
+// =========================================
+// Mis ventas de hoy (cualquier usuario con sesión: solo lo que cobró él)
+// GET /reportes/mis-ventas
+// =========================================
+router.get("/reportes/mis-ventas", async (req, res) => {
+  try {
+    const hoy = await facturacionModel.getFechaHoy();
+
+    const resumen = await facturacionModel.getResumen({
+      desde: hoy,
+      hasta: hoy,
+      usuarioId: req.usuario.sub,
+    });
+
+    res.json({ fecha: hoy, ...formatearResumen(resumen) });
+  } catch (error) {
+    console.error(error);
+
+    res.status(500).json({
+      error: "Error al obtener tus ventas del día",
     });
   }
 });

@@ -135,3 +135,26 @@ SELECT m.numero, o.codigo, o.estado, o.estado_pago, o.paga_al_final, o.total
 FROM ordenes.mesas m
 JOIN ordenes.ordenes o ON o.mesa_activa = m.numero
 ORDER BY m.numero;
+
+SELECT '22. Turnos cerrados cuyo conteo de pagos por tarjeta o transferencia guardado no coincide con las facturas' AS revision;
+SELECT t.id, t.usuario_nombre,
+       t.tarjeta_pagos AS tarjeta_guardada,
+       COALESCE(SUM(p.metodo_pago = 'TARJETA'), 0) AS tarjeta_real,
+       t.transferencia_pagos AS transferencia_guardada,
+       COALESCE(SUM(p.metodo_pago = 'TRANSFERENCIA'), 0) AS transferencia_real
+FROM turnos.turnos t
+LEFT JOIN facturacion.facturas f ON f.turno_id = t.id
+LEFT JOIN facturacion.pagos p ON p.factura_id = f.id
+WHERE t.estado = 'CERRADO' AND t.tarjeta_pagos IS NOT NULL
+GROUP BY t.id, t.usuario_nombre, t.tarjeta_pagos, t.transferencia_pagos
+HAVING t.tarjeta_pagos <> COALESCE(SUM(p.metodo_pago = 'TARJETA'), 0)
+    OR t.transferencia_pagos <> COALESCE(SUM(p.metodo_pago = 'TRANSFERENCIA'), 0);
+
+SELECT '23. (informativo) Turnos cerrados donde el datafono o los comprobantes no cuadraron con las ventas' AS revision;
+SELECT id, usuario_nombre,
+       tarjeta_pagos, datafono_cantidad, ventas_tarjeta, datafono_total,
+       transferencia_pagos, comprobantes_cantidad, ventas_transferencia, comprobantes_total
+FROM turnos.turnos
+WHERE estado = 'CERRADO'
+  AND ((datafono_cantidad IS NOT NULL AND (datafono_cantidad <> tarjeta_pagos OR datafono_total <> ventas_tarjeta))
+    OR (transferencia_pagos IS NOT NULL AND (comprobantes_cantidad <> transferencia_pagos OR comprobantes_total <> ventas_transferencia)));

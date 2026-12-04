@@ -588,6 +588,9 @@ if (($lt.Status -eq 200) -and $lt.Data.token) {
       $vt = Invoke-Api "GET" "$FacturacionUrl/reportes/turno/$turnoId" $null $tt $null
       Check "el cajero ve las ventas de su turno (2 facturas)" (($vt.Status -eq 200) -and ([int]$vt.Data.facturas -eq 2) -and ([int64]$vt.Data.total -eq (2 * $precio)))
       Check "el ADMIN ve las ventas de ese turno" ([int]((Invoke-Api "GET" "$FacturacionUrl/reportes/turno/$turnoId" $null $token $null).Data.facturas) -eq 2)
+      Check "cada factura del turno trae como se pago (para filtrar por metodo)" ((@($vt.Data.lista | Where-Object { @($_.pagos).Count -ge 1 })).Count -eq 2)
+      Check "una factura quedo pagada con TARJETA y otra con EFECTIVO" (((@($vt.Data.lista | Where-Object { @($_.pagos | Where-Object { $_.metodo_pago -eq "TARJETA" }).Count -ge 1 })).Count -eq 1) -and ((@($vt.Data.lista | Where-Object { @($_.pagos | Where-Object { $_.metodo_pago -eq "EFECTIVO" }).Count -ge 1 })).Count -eq 1))
+      Check "por metodo: tarjeta 1 pago / 1 factura, transferencia 0" (([int]$vt.Data.por_metodo.TARJETA.pagos -eq 1) -and ([int]$vt.Data.por_metodo.TARJETA.facturas -eq 1) -and ([int]$vt.Data.por_metodo.TRANSFERENCIA.pagos -eq 0))
       $mv = Invoke-Api "GET" "$FacturacionUrl/reportes/mis-ventas" $null $tt $null
       Check "mis ventas de hoy -> 200 con al menos 2 facturas" (($mv.Status -eq 200) -and ([int]$mv.Data.facturas -ge 2))
       Check "turno con id invalido -> 400" ((Invoke-Api "GET" "$FacturacionUrl/reportes/turno/abc" $null $tt $null).Status -eq 400)
@@ -613,11 +616,15 @@ if (($lt.Status -eq 200) -and $lt.Data.token) {
       Check "cerrar sin decir cuanto se deja en caja -> 400" ((Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{ "100000" = 1 }; incluye_base = $true } $tt $null).Status -eq 400)
       Check "dejar mas de lo contado -> 400" ((Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{ "100000" = 1 }; deja_en_caja = 100001 } $tt $null).Status -eq 400)
       Check "dejar un valor con decimales -> 400" ((Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{ "100000" = 1 }; deja_en_caja = 100.5 } $tt $null).Status -eq 400)
-      Check "los rechazos de deja_en_caja no cerraron el turno" ($null -ne (Invoke-Api "GET" "$TurnosUrl/turnos/actual" $null $tt $null).Data.turno)
+      Check "datafono: solo la cantidad -> 400" ((Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{ "100000" = 1 }; deja_en_caja = 0; datafono_cantidad = 1 } $tt $null).Status -eq 400)
+      Check "datafono: solo el valor -> 400" ((Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{ "100000" = 1 }; deja_en_caja = 0; datafono_total = 1000 } $tt $null).Status -eq 400)
+      Check "datafono: cantidad negativa -> 400" ((Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{ "100000" = 1 }; deja_en_caja = 0; datafono_cantidad = -1; datafono_total = 1000 } $tt $null).Status -eq 400)
+      Check "datafono: valor con decimales -> 400" ((Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{ "100000" = 1 }; deja_en_caja = 0; datafono_cantidad = 1; datafono_total = 10.5 } $tt $null).Status -eq 400)
+      Check "los rechazos de deja_en_caja y datafono no cerraron el turno" ($null -ne (Invoke-Api "GET" "$TurnosUrl/turnos/actual" $null $tt $null).Data.turno)
 
       # --- cerrar con conteo: 1 billete de 100.000 contra lo esperado (con base), dejando 50.000 ---
       $esperado = 91500 + $precio
-      $ci = Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{ "100000" = 1 }; incluye_base = $true; deja_en_caja = 50000; notas = "prueba automatica" } $tt $null
+      $ci = Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{ "100000" = 1 }; incluye_base = $true; deja_en_caja = 50000; notas = "prueba automatica"; datafono_cantidad = 1; datafono_total = $precio } $tt $null
       Check "cerrar el turno -> 200 y queda CERRADO" (($ci.Status -eq 200) -and ($ci.Data.turno.estado -eq "CERRADO")) ("estado " + $ci.Status + " " + $ci.Text)
       if ($ci.Status -eq 200) {
         $tc2 = $ci.Data.turno
@@ -627,6 +634,8 @@ if (($lt.Status -eq 200) -and $lt.Data.token) {
         Check "el cierre guardo las notas" ($tc2.notas -eq "prueba automatica")
         Check "el cierre guardo lo que se deja (50000) y lo que se retira (50000)" (([int64]$tc2.efectivo_deja -eq 50000) -and ([int64]$tc2.efectivo_retirado -eq 50000))
         Check "el cierre guardo los comprobantes (2 por 25000)" (([int]$tc2.comprobantes_cantidad -eq 2) -and ([int64]$tc2.comprobantes_total -eq 25000))
+        Check "el cierre guardo lo que dijo el datafono (1 venta por el precio)" (([int]$tc2.datafono_cantidad -eq 1) -and ([int64]$tc2.datafono_total -eq $precio))
+        Check "el cierre guardo cuantos pagos fueron por tarjeta (1) y transferencia (0)" (([int]$tc2.tarjeta_pagos -eq 1) -and ([int]$tc2.transferencia_pagos -eq 0))
       }
       Check "ya no hay turno abierto" ($null -eq (Invoke-Api "GET" "$TurnosUrl/turnos/actual" $null $tt $null).Data.turno)
       Check "cerrado el turno, ya no se anotan comprobantes -> 404" ((Invoke-Api "POST" "$TurnosUrl/turnos/actual/comprobantes" @{ valor = 1000 } $tt $null).Status -eq 404)

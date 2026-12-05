@@ -389,6 +389,58 @@ router.get("/ordenes/abiertas", async (req, res) => {
   }
 });
 
+// Da forma a una fila de cancelaciones (números reales)
+const formatoCancelacion = (c) => ({
+  id: Number(c.id),
+  orden_id: Number(c.orden_id),
+  codigo: c.codigo,
+  mesa: c.mesa === null ? null : Number(c.mesa),
+  estado_pago: c.estado_pago,
+  tipo: c.tipo,
+  nombre_producto: c.nombre_producto,
+  cantidad: Number(c.cantidad),
+  valor: Number(c.valor),
+  motivo: c.motivo,
+  estado_orden: c.estado_orden,
+  usuario_nombre: c.usuario_nombre,
+  creada_en: c.creada_en,
+});
+
+// Cancelaciones de un cajero entre dos momentos: la ventana de su turno (las pide el MS Turnos).
+// GET /cancelaciones/turno?desde=<fecha ISO>&hasta=<fecha ISO>&usuario_id=
+// Un cajero solo ve las suyas; el ADMIN indica de quién con usuario_id (sin él, las suyas).
+router.get("/cancelaciones/turno", async (req, res) => {
+  try {
+    const desde = new Date(req.query.desde);
+    const hasta = new Date(req.query.hasta);
+    if (Number.isNaN(desde.getTime()) || Number.isNaN(hasta.getTime())) {
+      return res.status(400).json({ error: "desde y hasta deben ser fechas válidas" });
+    }
+    if (desde > hasta) {
+      return res.status(400).json({ error: "La fecha inicial no puede ser posterior a la final" });
+    }
+
+    let usuarioId = req.usuario.sub;
+    if (req.usuario.rol === "ADMIN" && req.query.usuario_id !== undefined) {
+      usuarioId = idValido(req.query.usuario_id);
+      if (!usuarioId) return res.status(400).json({ error: "usuario_id inválido" });
+    }
+
+    const filas = await ordenesModel.getCancelacionesDeUsuario({
+      usuario_id: usuarioId,
+      desde,
+      hasta,
+    });
+    res.json(filas.map(formatoCancelacion));
+  } catch (error) {
+    console.error(error);
+
+    res.status(500).json({
+      error: "Error al obtener las cancelaciones del turno",
+    });
+  }
+});
+
 // Cancelaciones con su motivo (solo ADMIN). Sin fechas: los últimos 30 días.
 // GET /cancelaciones?desde=YYYY-MM-DD&hasta=YYYY-MM-DD&tipo=ORDEN|PRODUCTO&orden_id=
 router.get("/cancelaciones", requireRol("ADMIN"), async (req, res) => {
@@ -424,23 +476,7 @@ router.get("/cancelaciones", requireRol("ADMIN"), async (req, res) => {
       orden_id: ordenId,
     });
 
-    res.json(
-      filas.map((c) => ({
-        id: Number(c.id),
-        orden_id: Number(c.orden_id),
-        codigo: c.codigo,
-        mesa: c.mesa === null ? null : Number(c.mesa),
-        estado_pago: c.estado_pago,
-        tipo: c.tipo,
-        nombre_producto: c.nombre_producto,
-        cantidad: Number(c.cantidad),
-        valor: Number(c.valor),
-        motivo: c.motivo,
-        estado_orden: c.estado_orden,
-        usuario_nombre: c.usuario_nombre,
-        creada_en: c.creada_en,
-      })),
-    );
+    res.json(filas.map(formatoCancelacion));
   } catch (error) {
     console.error(error);
 

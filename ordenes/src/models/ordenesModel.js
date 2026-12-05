@@ -666,6 +666,23 @@ async function getCancelaciones({ desde, hasta, orden_id, tipo, limite = 500 }) 
   return filas;
 }
 
+// Cancelaciones hechas por un usuario entre dos momentos (la ventana de un turno)
+async function getCancelacionesDeUsuario({ usuario_id, desde, hasta, limite = 500 }) {
+  const [filas] = await conection.query(
+    `
+        SELECT c.*, o.codigo, o.mesa, o.estado_pago
+        FROM cancelaciones c
+        JOIN ordenes o ON o.id = c.orden_id
+        WHERE c.usuario_id = ? AND c.creada_en >= ? AND c.creada_en <= ?
+        ORDER BY c.id DESC
+        LIMIT ?
+    `,
+    [usuario_id, desde, hasta, limite],
+  );
+
+  return filas;
+}
+
 // Fecha de hoy (YYYY-MM-DD) en la zona horaria de la base de datos (Colombia)
 async function getFechaHoy(diasAtras = 0) {
   const [filas] = await conection.query(
@@ -708,6 +725,7 @@ module.exports = {
   cancelarProducto,
   getCancelacionesDeOrden,
   getCancelaciones,
+  getCancelacionesDeUsuario,
   getFechaHoy,
   CancelacionError,
   deleteOrden,

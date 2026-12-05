@@ -154,6 +154,38 @@ async function obtenerPorEntregar(authorization) {
   }
 }
 
+// Pedidos y productos que canceló el cajero dueño del turno mientras estuvo abierto
+// (con su motivo), tomados del MS Órdenes.
+async function obtenerCancelacionesDeTurno(turno, authorization) {
+  try {
+    const hasta = turno.cerrado_en ? new Date(turno.cerrado_en) : new Date();
+    const respuesta = await axios.get(`${process.env.ORDENES_URL}/cancelaciones/turno`, {
+      headers: { Authorization: authorization },
+      params: {
+        desde: new Date(turno.abierto_en).toISOString(),
+        hasta: hasta.toISOString(),
+        usuario_id: turno.usuario_id,
+      },
+      timeout: 5000,
+    });
+    const lista = Array.isArray(respuesta.data) ? respuesta.data : [];
+    return {
+      cantidad: lista.length,
+      total: lista.reduce((suma, c) => suma + Number(c.valor || 0), 0),
+      lista,
+    };
+  } catch (error) {
+    if (error.response?.status === 401) {
+      throw new ErrorDeServicio(401, "La sesión expiró, inicia sesión de nuevo");
+    }
+    if (!error.response) {
+      throw new ErrorDeServicio(503, "El servicio de órdenes no está disponible");
+    }
+    console.error(error.response?.data || error.message);
+    throw new ErrorDeServicio(502, "Error al consultar las cancelaciones del turno");
+  }
+}
+
 // Texto para el aviso: "Mesa 2, Mesa 5, ORD-000123" (máximo 8 nombres)
 function nombrarPedidos(pedidos) {
   const nombres = pedidos.map((p) => p.mesa_nombre || (p.mesa ? `Mesa ${p.mesa}` : p.codigo));
@@ -467,6 +499,17 @@ router.delete("/turnos/actual/gastos/:id", async (req, res) => {
     res.json(await resumenGastos(turno.id));
   } catch (error) {
     responderError(res, error, "Error al borrar el gasto");
+  }
+});
+
+// Lo que canceló el cajero en su turno abierto: pedidos y productos, con su motivo
+router.get("/turnos/actual/cancelaciones", async (req, res) => {
+  try {
+    const turno = await turnosModel.getTurnoAbierto(req.usuario.sub);
+    if (!turno) return res.status(404).json({ error: "No tienes un turno abierto" });
+    res.json(await obtenerCancelacionesDeTurno(turno, req.headers.authorization));
+  } catch (error) {
+    responderError(res, error, "Error al consultar las cancelaciones del turno");
   }
 });
 
@@ -797,6 +840,25 @@ router.get("/turnos/:id/gastos", async (req, res) => {
     res.json(await resumenGastos(turno.id));
   } catch (error) {
     responderError(res, error, "Error al consultar los gastos");
+  }
+});
+
+// Cancelaciones de un turno (pedidos y productos con su motivo): ADMIN cualquiera; cajero, solo los suyos
+router.get("/turnos/:id/cancelaciones", async (req, res) => {
+  try {
+    const id = validarId(req.params.id);
+    if (!id) return res.status(400).json({ error: "Id de turno inválido" });
+
+    const turno = await turnosModel.getTurnoById(id);
+    if (!turno) return res.status(404).json({ error: "Turno no encontrado" });
+
+    if (req.usuario.rol !== "ADMIN" && String(turno.usuario_id) !== String(req.usuario.sub)) {
+      return res.status(403).json({ error: "No tienes permiso para ver este turno" });
+    }
+
+    res.json(await obtenerCancelacionesDeTurno(turno, req.headers.authorization));
+  } catch (error) {
+    responderError(res, error, "Error al consultar las cancelaciones del turno");
   }
 });
 

@@ -939,6 +939,14 @@ if (($la.Status -eq 200) -and $la.Data.token) {
         Check "la foto guarda las solicitudes que quedaron pendientes (1)" ([int64]$tc.solicitudes_pendientes -eq 1)
         Check "las ventas del turno cerrado siguen brutas (3 en efectivo se vendieron al cobrar; una paso a transferencia)" ([int64]$tc.total_ventas -eq (5 * $precio))
 
+        # --- cancelaciones de un turno: cada cajero ve solo las suyas; el ADMIN, las de cualquiera ---
+        $cancT = Invoke-Api "GET" "$TurnosUrl/turnos/$turnoAn/cancelaciones" $null $ta2 $null
+        Check "el cajero ve las cancelaciones de su turno (al menos las 3 de la prueba) con su motivo" (($cancT.Status -eq 200) -and ([int]$cancT.Data.cantidad -ge 3) -and ([int64]$cancT.Data.total -gt 0) -and (@($cancT.Data.lista | Where-Object { $_.motivo -like "*pelo*" }).Count -ge 1)) ("estado " + $cancT.Status + " " + $cancT.Text)
+        Check "el ADMIN ve las cancelaciones de ese turno" ((Invoke-Api "GET" "$TurnosUrl/turnos/$turnoAn/cancelaciones" $null $token $null).Status -eq 200)
+        Check "cancelaciones de un turno que no existe -> 404" ((Invoke-Api "GET" "$TurnosUrl/turnos/999999999/cancelaciones" $null $ta2 $null).Status -eq 404)
+        $porEnt = Invoke-Api "GET" "$FacturacionUrl/solicitudes/por-entregar" $null $ta2 $null
+        Check "el cajero ve las devoluciones por entregar (de cualquier turno) y el total cuadra con la lista" (($porEnt.Status -eq 200) -and ([int]$porEnt.Data.cantidad -eq @($porEnt.Data.lista).Count) -and ([int64]$porEnt.Data.total -eq [int64](@($porEnt.Data.lista | ForEach-Object { [int64]$_.valor_devolver }) | Measure-Object -Sum).Sum)) ("estado " + $porEnt.Status + " " + $porEnt.Text)
+
         # --- turno cerrado: el cambio de metodo se aprueba pero NO toca las cifras ---
         $abA2 = Invoke-Api "POST" "$TurnosUrl/turnos/abrir" @{ base_efectivo = 0; nota = "prueba de anulaciones, segundo turno" } $ta2 $null
         Check "el cajero abre otro turno -> 201" ($abA2.Status -eq 201) ("estado " + $abA2.Status + " " + $abA2.Text)
@@ -952,7 +960,45 @@ if (($la.Status -eq 200) -and $la.Data.token) {
           Check "los pagos de D siguen igual (efectivo): el turno cerrado no se toca" (@($facDDespues.pagos)[0].metodo_pago -eq "EFECTIVO")
           $tCerrado = (Invoke-Api "GET" "$TurnosUrl/turnos/$turnoAn" $null $token $null).Data
           Check "la foto del turno cerrado no cambio" (([int64]$tCerrado.efectivo_esperado -eq $esperadoFinal) -and ([int64]$tCerrado.solicitudes_pendientes -eq 1))
-          $null = Invoke-Api "POST" "$TurnosUrl/turnos/$turnoAn2/cerrar" @{ conteo = @{}; incluye_base = $false; deja_en_caja = 0; datafono_total = 0 } $token $null
+
+          # --- gastos del turno: se anotan durante el turno y descuentan el efectivo esperado ---
+          $gUrl = "$TurnosUrl/turnos/actual/gastos"
+          Check "gasto sin motivo -> 400" ((Invoke-Api "POST" $gUrl @{ valor = 3000 } $ta2 $null).Status -eq 400)
+          Check "gasto con motivo de 2 letras -> 400" ((Invoke-Api "POST" $gUrl @{ motivo = "ab"; valor = 3000 } $ta2 $null).Status -eq 400)
+          Check "gasto de valor 0 -> 400" ((Invoke-Api "POST" $gUrl @{ motivo = "Prueba: hielo"; valor = 0 } $ta2 $null).Status -eq 400)
+          Check "gasto con decimales -> 400" ((Invoke-Api "POST" $gUrl @{ motivo = "Prueba: hielo"; valor = 10.5 } $ta2 $null).Status -eq 400)
+          Check "gasto con un metodo inventado -> 400" ((Invoke-Api "POST" $gUrl @{ motivo = "Prueba: hielo"; valor = 3000; metodo_pago = "CHEQUE" } $ta2 $null).Status -eq 400)
+          $g1 = Invoke-Api "POST" $gUrl @{ motivo = "Prueba: hielo para la barra"; valor = 3000 } $ta2 $null
+          Check "gasto en efectivo (por defecto) -> 201" (($g1.Status -eq 201) -and ($g1.Data.cantidad -eq 1) -and ([int64]$g1.Data.por_metodo.EFECTIVO.total -eq 3000)) ("estado " + $g1.Status + " " + $g1.Text)
+          $g2 = Invoke-Api "POST" $gUrl @{ motivo = "Prueba: pago al domiciliario"; valor = 5000; metodo_pago = "TRANSFERENCIA" } $ta2 $null
+          Check "gasto por transferencia -> 201 y queda aparte del efectivo" (($g2.Status -eq 201) -and ($g2.Data.cantidad -eq 2) -and ([int64]$g2.Data.total -eq 8000) -and ([int64]$g2.Data.por_metodo.TRANSFERENCIA.total -eq 5000) -and ([int64]$g2.Data.por_metodo.EFECTIVO.total -eq 3000)) ("estado " + $g2.Status + " " + $g2.Text)
+          $g3 = Invoke-Api "POST" $gUrl @{ motivo = "Prueba: gasto que se borra"; valor = 1000 } $ta2 $null
+          Check "borrar un gasto -> 200 y baja la cuenta" (($g3.Status -eq 201) -and ((Invoke-Api "DELETE" "$gUrl/$([int64](@($g3.Data.lista)[-1].id))" $null $ta2 $null).Data.cantidad -eq 2))
+          Check "borrar un gasto que no existe -> 404" ((Invoke-Api "DELETE" "$gUrl/999999999" $null $ta2 $null).Status -eq 404)
+          Check "el ADMIN ve los gastos de ese turno" ((Invoke-Api "GET" "$TurnosUrl/turnos/$turnoAn2/gastos" $null $token $null).Data.cantidad -eq 2)
+          $cg = Invoke-Api "GET" "$TurnosUrl/turnos/actual/cuadre" $null $ta2 $null
+          Check "el efectivo esperado descuenta solo el gasto en efectivo (base 0 - 3000)" (([int64]$cg.Data.esperado_con_base -eq -3000) -and ([int64]$cg.Data.gastos.cantidad -eq 2)) ("esperado " + $cg.Data.esperado_con_base)
+          Check "el cuadre trae las devoluciones por entregar" ($null -ne $cg.Data.por_entregar)
+
+          # --- cierre guardado: el avance queda en el servidor, ligado al turno ---
+          $bUrl = "$TurnosUrl/turnos/actual/borrador"
+          Check "guardar un borrador que no es un objeto -> 400" ((Invoke-Api "PUT" $bUrl @{ datos = "texto" } $ta2 $null).Status -eq 400)
+          $bp = Invoke-Api "PUT" $bUrl @{ datos = @{ notas = "avance de prueba"; conteo = @{ "50000" = 1 } } } $ta2 $null
+          Check "guardar el avance del cierre -> 200" (($bp.Status -eq 200) -and ($bp.Data.borrador.datos.notas -eq "avance de prueba")) ("estado " + $bp.Status + " " + $bp.Text)
+          Check "el cuadre devuelve el avance guardado" ((Invoke-Api "GET" "$TurnosUrl/turnos/actual/cuadre" $null $ta2 $null).Data.borrador.datos.notas -eq "avance de prueba")
+          Check "el turno marca que tiene un cierre empezado" ($null -ne (Invoke-Api "GET" "$TurnosUrl/turnos/actual" $null $ta2 $null).Data.turno.borrador_guardado_en)
+          Check "descartar el avance -> 200 y desaparece" (((Invoke-Api "DELETE" $bUrl $null $ta2 $null).Status -eq 200) -and ($null -eq (Invoke-Api "GET" $bUrl $null $ta2 $null).Data.borrador))
+          $null = Invoke-Api "PUT" $bUrl @{ datos = @{ notas = "se borra al cerrar" } } $ta2 $null
+
+          $cierreAn2 = Invoke-Api "POST" "$TurnosUrl/turnos/$turnoAn2/cerrar" @{ conteo = @{}; incluye_base = $false; deja_en_caja = 0; datafono_total = 0 } $token $null
+          Check "el ADMIN cierra el turno con gastos -> 200" ($cierreAn2.Status -eq 200) ("estado " + $cierreAn2.Status + " " + $cierreAn2.Text)
+          if ($cierreAn2.Status -eq 200) {
+            $t2c = $cierreAn2.Data.turno
+            Check "la foto del cierre guarda los gastos por metodo" (([int64]$t2c.gastos_efectivo -eq 3000) -and ([int64]$t2c.gastos_transferencia -eq 5000) -and ([int64]$t2c.gastos_tarjeta -eq 0) -and ([int64]$t2c.gastos_cantidad -eq 2)) ("ef " + $t2c.gastos_efectivo + " tr " + $t2c.gastos_transferencia)
+            Check "el esperado guardado ya descontaba el gasto en efectivo" (([int64]$t2c.efectivo_esperado -eq -3000) -and ([int64]$t2c.diferencia -eq 3000)) ("esperado " + $t2c.efectivo_esperado)
+            Check "la foto guarda las devoluciones apartadas (por entregar al cerrar)" ($null -ne $t2c.devoluciones_apartadas)
+            Check "al cerrar se borra el avance guardado" ($null -eq $t2c.borrador_guardado_en)
+          }
         }
       }
     }

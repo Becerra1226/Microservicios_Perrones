@@ -221,3 +221,27 @@ LEFT JOIN ordenes.detalle_orden d ON d.orden_id = o.id
 WHERE EXISTS (SELECT 1 FROM ordenes.cancelaciones c WHERE c.orden_id = o.id AND c.tipo = 'PRODUCTO')
 GROUP BY o.id, o.codigo, o.subtotal
 HAVING o.subtotal <> COALESCE(SUM(d.subtotal), 0);
+
+SELECT '32. Turnos cerrados cuya foto de gastos no coincide con los gastos anotados (migracion 009)' AS revision;
+SELECT t.id AS turno, t.gastos_efectivo, t.gastos_tarjeta, t.gastos_transferencia, t.gastos_cantidad,
+       COALESCE(SUM(CASE WHEN g.metodo_pago = 'EFECTIVO' THEN g.valor END), 0) AS efectivo_real,
+       COALESCE(SUM(CASE WHEN g.metodo_pago = 'TARJETA' THEN g.valor END), 0) AS tarjeta_real,
+       COALESCE(SUM(CASE WHEN g.metodo_pago = 'TRANSFERENCIA' THEN g.valor END), 0) AS transferencia_real,
+       COUNT(g.id) AS cantidad_real
+FROM turnos.turnos t
+LEFT JOIN turnos.gastos g ON g.turno_id = t.id
+WHERE t.estado = 'CERRADO' AND t.gastos_cantidad IS NOT NULL
+GROUP BY t.id, t.gastos_efectivo, t.gastos_tarjeta, t.gastos_transferencia, t.gastos_cantidad
+HAVING t.gastos_efectivo <> efectivo_real OR t.gastos_tarjeta <> tarjeta_real
+    OR t.gastos_transferencia <> transferencia_real OR t.gastos_cantidad <> cantidad_real;
+
+SELECT '33. Turnos cerrados que todavia guardan un borrador de cierre (se borra al cerrar)' AS revision;
+SELECT id, usuario_nombre, cerrado_en
+FROM turnos.turnos
+WHERE estado = 'CERRADO' AND (borrador_cierre IS NOT NULL OR borrador_actualizado_en IS NOT NULL);
+
+SELECT '34. (informativo) Devoluciones aprobadas por entregar: ese dinero debe estar apartado en la caja' AS revision;
+SELECT COUNT(*) AS cantidad, COALESCE(SUM(valor_devolver), 0) AS total
+FROM facturacion.solicitudes
+WHERE estado = 'APROBADA' AND valor_devolver > 0 AND devuelto = 0;
+

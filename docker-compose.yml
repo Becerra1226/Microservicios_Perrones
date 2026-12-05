@@ -47,7 +47,19 @@ services:
       PORT: 3003
       TZ: America/Bogota
       JWT_SECRET: ${JWT_SECRET:?Falta JWT_SECRET, copia .env.example a .env y completa el valor}
+      # Tope de una sesion (una jornada). Cada token dura poco y se renueva solo mientras se usa.
       JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-12h}
+      TOKEN_DURACION: ${TOKEN_DURACION:-15m}
+      # Bloqueo del inicio de sesion: intentos fallidos seguidos y minutos de bloqueo
+      LOGIN_MAX_INTENTOS: ${LOGIN_MAX_INTENTOS:-5}
+      LOGIN_BLOQUEO_MINUTOS: ${LOGIN_BLOQUEO_MINUTOS:-30}
+      # Aviso por correo cuando se bloquea una cuenta (opcional; si no se llena, solo queda en el log)
+      ALERTA_CORREO: ${ALERTA_CORREO:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-465}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_REMITENTE: ${SMTP_REMITENTE:-}
     depends_on:
       - mysql-server # <-- Añadido
 

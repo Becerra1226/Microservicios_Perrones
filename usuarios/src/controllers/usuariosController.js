@@ -1,17 +1,46 @@
 const express = require('express');
 const router = express.Router();
 const bcrypt = require('bcrypt');
-const { firmar } = require('../utils/jwt');
+const crypto = require('crypto');
+const { firmar, duracionEnSegundos } = require('../utils/jwt');
 const usuariosModel = require('../models/usuariosModel');
+const sesionesModel = require('../models/sesionesModel');
+const intentosModel = require('../models/intentosModel');
+const alertas = require('../utils/alertas');
 const { requireRol } = require('../middlewares/auth');
 
 // Administrar usuarios (ver, crear, editar, eliminar) es solo de ADMIN.
-// El login es la unica ruta que cualquiera puede usar.
+// El login (publico), renovar y cerrar sesion (cualquier usuario con sesion) son las unicas rutas
+// que no exigen ser ADMIN.
 const soloAdmin = requireRol('ADMIN');
+const RUTAS_PARA_TODOS = ['/login', '/renovar', '/logout'];
 router.use('/usuarios', (req, res, next) => {
-    if (req.method === 'POST' && req.path === '/login') return next();
+    if (req.method === 'POST' && RUTAS_PARA_TODOS.includes(req.path)) return next();
     return soloAdmin(req, res, next);
 });
+
+// --- Sesiones y bloqueo del inicio de sesion (se leen al usarse, asi se pueden cambiar en el .env) ---
+const numeroPositivo = (valor, porDefecto) => (Number(valor) > 0 ? Number(valor) : porDefecto);
+const maxIntentos = () => numeroPositivo(process.env.LOGIN_MAX_INTENTOS, 5);
+const minutosDeBloqueo = () => numeroPositivo(process.env.LOGIN_BLOQUEO_MINUTOS, 30);
+// Tope de una sesion (JWT_EXPIRES_IN, 12h = una jornada) y vida de cada token (TOKEN_DURACION, 15m)
+const duracionDeSesion = () => duracionEnSegundos(process.env.JWT_EXPIRES_IN || '12h');
+const duracionDeToken = () => duracionEnSegundos(process.env.TOKEN_DURACION || '15m');
+
+// El bloqueo se lleva por correo escrito (exista o no), sin distinguir mayusculas
+const claveDeCorreo = (correo) => String(correo).trim().toLowerCase().slice(0, 150);
+
+// Para comparar una clave aunque el correo no exista: tarda lo mismo y no delata que correos son reales
+const HASH_FALSO = bcrypt.hashSync(crypto.randomUUID(), 10);
+
+function respuestaBloqueado(res, segundos) {
+    const minutos = Math.max(1, Math.ceil(segundos / 60));
+    res.set('Retry-After', String(segundos));
+    return res.status(429).json({
+        error: `Demasiados intentos fallidos. Por seguridad la cuenta está bloqueada, intenta de nuevo en ${minutos} ${minutos === 1 ? 'minuto' : 'minutos'}.`,
+        restante_segundos: segundos
+    });
+}
 
 // Reglas de validación compartidas por POST y PATCH (una sola fuente de verdad)
 const REGEX_CORREO = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -202,6 +231,17 @@ router.patch('/usuarios/:id', async (req, res) => {
             });
         }
 
+        // Cambiar la contraseña cierra todas las sesiones de ese usuario (menos la de quien hace el
+        // cambio, si se la cambia a si mismo) y le quita el bloqueo si lo tenia
+        if (passwordHash !== undefined) {
+            const exceptoSid = String(req.usuario.sub) === String(id) ? req.usuario.sid : null;
+            await sesionesModel.revocarSesionesDeUsuario(id, exceptoSid);
+            const actual = await usuariosModel.getUsuarioById(id);
+            if (actual && actual.length > 0) {
+                await intentosModel.limpiar(claveDeCorreo(actual[0].correo));
+            }
+        }
+
         res.json({ mensaje: 'Usuario actualizado correctamente' });
     } catch (error) {
         console.error(error);
@@ -247,46 +287,82 @@ router.delete('/usuarios/:id', async (req, res) => {
 
 router.post('/usuarios/login', async (req, res) => {
     try {
-        const { correo, password } = req.body;
+        const { correo, password } = req.body || {};
 
         // 1. Validar que envíen ambos datos
-        if (!correo || !password) {
+        if (!correo || !password || typeof correo !== 'string' || typeof password !== 'string') {
             return res.status(400).json({
                 error: 'El correo y la contraseña son obligatorios'
             });
         }
 
-        // 2. Buscar al usuario por su correo
+        const clave = claveDeCorreo(correo);
+        const ip = req.ip;
+
+        // 2. Si el correo está bloqueado por intentos fallidos, ni se mira la contraseña
+        //    (así quien adivina no sabe si acertó) y se dice cuánto falta
+        const estado = await intentosModel.estadoBloqueo(clave);
+        if (estado.bloqueado) {
+            return respuestaBloqueado(res, estado.restante_segundos);
+        }
+
+        // 3. Buscar al usuario y comparar la contraseña con el hash guardado. Si el correo no
+        //    existe se compara igual contra un hash falso: mismo tiempo y mismo mensaje.
         const usuarios = await usuariosModel.getUsuarioByCorreo(correo);
-        
-        if (usuarios.length === 0) {
-            // Usamos un mensaje genérico por seguridad (no confirmar si el correo existe o no)
-            return res.status(401).json({
-                error: 'Credenciales inválidas'
-            });
-        }
-
         const usuario = usuarios[0];
+        const passwordValida = await bcrypt.compare(password, usuario ? usuario.password : HASH_FALSO);
 
-        // 3. Comparar la contraseña ingresada con el hash guardado en la BD
-        const passwordValida = await bcrypt.compare(password, usuario.password);
+        if (!usuario || !passwordValida) {
+            const minutos = minutosDeBloqueo();
+            const fallo = await intentosModel.registrarFallo(clave, ip, { max: maxIntentos(), minutos });
 
-        if (!passwordValida) {
+            if (fallo.nuevoBloqueo) {
+                console.warn(`[SEGURIDAD] Cuenta bloqueada ${minutos} min por ${fallo.fallidos} intentos fallidos: ${clave} (desde ${ip}; ${usuario ? 'usuario real' : 'correo que no existe'})`);
+                // Sin esperar: un correo lento no debe demorar la respuesta de quien intenta entrar
+                alertas.avisarBloqueo({
+                    correo: clave,
+                    existe: Boolean(usuario),
+                    fallidos: fallo.fallidos,
+                    minutos,
+                    hasta: new Date(Date.now() + fallo.restante_segundos * 1000),
+                    ip
+                });
+            }
+
+            if (fallo.bloqueado) {
+                return respuestaBloqueado(res, fallo.restante_segundos);
+            }
+
+            // Mensaje genérico por seguridad (no confirmar si el correo existe o no)
             return res.status(401).json({
                 error: 'Credenciales inválidas'
             });
         }
 
-        // 4. Por seguridad, eliminamos la contraseña del objeto antes de enviarlo al frontend
+        // 4. Entró bien: se olvidan los fallos anteriores y se abre una sesión
+        await intentosModel.limpiar(clave);
+        const duracionSesion = duracionDeSesion();
+        const sid = await sesionesModel.crearSesion({
+            usuario_id: usuario.id,
+            ip,
+            duracionSegundos: duracionSesion
+        });
+
+        // Por seguridad, eliminamos la contraseña del objeto antes de enviarlo al frontend
         delete usuario.password;
 
-        // 5. Generamos el token que el frontend enviará en cada petición
+        // 5. El token dura poco; la pantalla lo renueva mientras la sesión siga activa
         const token = firmar({
             sub: usuario.id,
             nombre: usuario.nombre,
             correo: usuario.correo,
-            rol: usuario.rol
-        });
+            rol: usuario.rol,
+            sid
+        }, `${Math.min(duracionDeToken(), duracionSesion)}s`);
+
+        // Limpieza de registros viejos, sin esperar y sin que un error afecte el login
+        sesionesModel.limpiarSesionesViejas().catch(() => {});
+        intentosModel.limpiarViejos().catch(() => {});
 
         // 6. Retornamos los datos del usuario logueado junto con el token
         res.status(200).json({ ...usuario, token });
@@ -295,6 +371,88 @@ router.post('/usuarios/login', async (req, res) => {
         console.error(error);
         res.status(500).json({
             error: 'Error al iniciar sesión'
+        });
+    }
+});
+
+//=======================================
+// renovar el token (mientras la sesión siga activa)
+// Vuelve a leer al usuario: si se borró, cerró sesión o se pasó del tope de la sesión, no hay
+// renovación. Si le cambiaron el rol o el nombre, el token nuevo ya lo trae.
+//=======================================
+
+router.post('/usuarios/renovar', async (req, res) => {
+    try {
+        const sesion = await sesionesModel.getSesionActiva(req.usuario.sid);
+
+        if (!sesion || String(sesion.usuario_id) !== String(req.usuario.sub)) {
+            return res.status(401).json({
+                error: 'Tu sesión terminó, inicia sesión de nuevo'
+            });
+        }
+
+        // Nunca más allá de lo que le queda a la sesión
+        const segundos = Math.min(duracionDeToken(), Number(sesion.restante_segundos));
+        if (!(segundos > 0)) {
+            return res.status(401).json({
+                error: 'Tu sesión terminó, inicia sesión de nuevo'
+            });
+        }
+
+        await sesionesModel.marcarRenovacion(sesion.id);
+
+        const token = firmar({
+            sub: Number(sesion.usuario_id),
+            nombre: sesion.nombre,
+            correo: sesion.correo,
+            rol: sesion.rol,
+            sid: sesion.id
+        }, `${segundos}s`);
+
+        res.json({ token, nombre: sesion.nombre, correo: sesion.correo, rol: sesion.rol });
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Error al renovar la sesión'
+        });
+    }
+});
+
+//=======================================
+// cerrar sesión: esa sesión ya no se puede renovar
+//=======================================
+
+router.post('/usuarios/logout', async (req, res) => {
+    try {
+        await sesionesModel.revocarSesion(req.usuario.sid);
+        res.json({ mensaje: 'Sesión cerrada' });
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Error al cerrar la sesión'
+        });
+    }
+});
+
+//=======================================
+// desbloquear a un usuario bloqueado por intentos fallidos (solo ADMIN)
+//=======================================
+
+router.post('/usuarios/:id/desbloquear', async (req, res) => {
+    try {
+        const usuario = await usuariosModel.getUsuarioById(req.params.id);
+        if (!usuario || usuario.length === 0) {
+            return res.status(404).json({
+                error: 'Usuario no encontrado'
+            });
+        }
+
+        await intentosModel.limpiar(claveDeCorreo(usuario[0].correo));
+        res.json({ mensaje: 'Usuario desbloqueado' });
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Error al desbloquear al usuario'
         });
     }
 });

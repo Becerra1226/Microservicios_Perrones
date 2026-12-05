@@ -39,7 +39,9 @@ function duracionEnSegundos(valor = "12h") {
   return Number(m[1]) * unidades[m[2] || "s"];
 }
 
-function firmar(payload, expiresIn = process.env.JWT_EXPIRES_IN || "12h") {
+// El token dura poco (TOKEN_DURACION, por defecto 15 minutos) y la pantalla lo renueva mientras la
+// sesión siga activa; la duración total de la sesión (JWT_EXPIRES_IN, 12h) la controla el servicio usuarios.
+function firmar(payload, expiresIn = process.env.TOKEN_DURACION || "15m") {
   const ahora = Math.floor(Date.now() / 1000);
   const cabecera = base64url(JSON.stringify({ alg: "HS256", typ: "JWT" }));
   const cuerpo = base64url(
@@ -92,6 +94,8 @@ function verificar(token) {
     throw invalido();
   }
   if (!payload || typeof payload.exp !== "number") throw invalido();
+  // Todo token trae el id de su sesión (los de antes de las sesiones renovables ya no sirven)
+  if (typeof payload.sid !== "string" || payload.sid === "") throw invalido();
 
   if (payload.exp <= Math.floor(Date.now() / 1000)) {
     throw errorToken("TOKEN_EXPIRADO", "Token expirado");

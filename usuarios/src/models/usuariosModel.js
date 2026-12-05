@@ -14,7 +14,11 @@ const conection = mysql.createPool({
 
 async function getUsuarios() {
   const result = await conection.query(
-    "SELECT id, nombre, apellido, correo, telefono, rol, fecha_creacion FROM usuarios",
+    `SELECT u.id, u.nombre, u.apellido, u.correo, u.telefono, u.rol, u.fecha_creacion,
+            (SELECT TIMESTAMPDIFF(SECOND, NOW(), il.bloqueado_hasta)
+                FROM intentos_login il
+                WHERE il.correo = LOWER(u.correo) AND il.bloqueado_hasta > NOW()) AS bloqueado_segundos
+        FROM usuarios u`,
   );
   return result[0];
 }
@@ -25,7 +29,11 @@ async function getUsuarios() {
 
 async function getUsuarioById(id) {
   const result = await conection.query(
-    "SELECT id, nombre, apellido, correo, telefono, rol, fecha_creacion FROM usuarios WHERE id = ?",
+    `SELECT u.id, u.nombre, u.apellido, u.correo, u.telefono, u.rol, u.fecha_creacion,
+            (SELECT TIMESTAMPDIFF(SECOND, NOW(), il.bloqueado_hasta)
+                FROM intentos_login il
+                WHERE il.correo = LOWER(u.correo) AND il.bloqueado_hasta > NOW()) AS bloqueado_segundos
+        FROM usuarios u WHERE u.id = ?`,
     [id],
   );
   return result[0];

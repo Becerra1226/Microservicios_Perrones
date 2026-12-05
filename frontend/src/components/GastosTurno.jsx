@@ -10,7 +10,9 @@ import { formatoPesos, mensajeDe } from "../utils/formato";
 // Solo los de efectivo bajan lo que debe haber en la caja; los otros quedan anotados.
 //   gastos: { cantidad, total, por_metodo, lista }      onCambio(nuevosGastos): se anotó o quitó uno
 //   puedeAnotar: false para solo ver (por ejemplo, el ADMIN cerrando el turno de otro cajero)
-function GastosTurno({ gastos, onCambio, puedeAnotar = true, deshabilitado = false }) {
+//   compacto: el formulario queda escondido tras un botón "Agregar un gasto" (así el cierre no se llena)
+function GastosTurno({ gastos, onCambio, puedeAnotar = true, deshabilitado = false, compacto = false }) {
+  const [desplegado, setDesplegado] = useState(false);
   const [motivo, setMotivo] = useState("");
   const [valor, setValor] = useState("");
   const [metodo, setMetodo] = useState("EFECTIVO");
@@ -29,6 +31,7 @@ function GastosTurno({ gastos, onCambio, puedeAnotar = true, deshabilitado = fal
       setMotivo("");
       setValor("");
       setMetodo("EFECTIVO");
+      setDesplegado(false);
     } catch (err) {
       setError(mensajeDe(err));
     } finally {
@@ -58,7 +61,18 @@ function GastosTurno({ gastos, onCambio, puedeAnotar = true, deshabilitado = fal
 
   return (
     <div className="space-y-3">
-      {puedeAnotar ? (
+      {puedeAnotar && compacto && !desplegado && (
+        <button
+          type="button"
+          onClick={() => setDesplegado(true)}
+          disabled={bloqueado}
+          className="cursor-pointer text-sm font-semibold text-slate-600 underline hover:text-slate-900 disabled:opacity-50"
+        >
+          + Agregar un gasto
+        </button>
+      )}
+
+      {puedeAnotar && (!compacto || desplegado) ? (
         <div className="space-y-2 rounded-xl border border-slate-200 p-3">
           <input
             type="text"
@@ -108,7 +122,7 @@ function GastosTurno({ gastos, onCambio, puedeAnotar = true, deshabilitado = fal
           {valor && <p className="text-sm text-slate-400">= {formatoPesos(Number(valor))}</p>}
         </div>
       ) : (
-        <p className="text-xs text-slate-400">Solo el cajero dueño del turno puede anotar gastos.</p>
+        !puedeAnotar && <p className="text-xs text-slate-400">Solo el cajero dueño del turno puede anotar gastos.</p>
       )}
 
       {error && (
@@ -116,7 +130,7 @@ function GastosTurno({ gastos, onCambio, puedeAnotar = true, deshabilitado = fal
       )}
 
       {gastos.lista.length === 0 ? (
-        <p className="text-sm text-slate-400">Todavía no hay gastos anotados en este turno.</p>
+        !compacto && <p className="text-sm text-slate-400">Todavía no hay gastos anotados en este turno.</p>
       ) : (
         <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white text-sm">
           {gastos.lista.map((g) => (

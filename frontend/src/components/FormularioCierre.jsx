@@ -8,7 +8,6 @@ import DatafonoCierre from "./DatafonoCierre";
 import PedidosAbiertosCierre from "./PedidosAbiertosCierre";
 import GastosTurno from "./GastosTurno";
 import PorEntregarCierre from "./PorEntregarCierre";
-import CancelacionesTurno from "./CancelacionesTurno";
 import { guardarBorrador, descartarBorrador } from "../API/turnosApi";
 import { nombreDeMetodo } from "../utils/metodosPago";
 import { fechaHoraCorta } from "../utils/solicitudes";
@@ -91,6 +90,7 @@ function FormularioCierre({
   const [dejaTexto, setDejaTexto] = useState(inicial.dejaTexto); // null = todavía se usa la sugerencia
   const [notas, setNotas] = useState(inicial.notas);
   const [aunNo, setAunNo] = useState(inicial.aunNo); // devoluciones que el cajero dijo "Aún no"
+  const [verNota, setVerNota] = useState(inicial.notas !== ""); // la nota queda escondida hasta que se pide
   const [guardadoEn, setGuardadoEn] = useState(borrador?.actualizado_en || null);
   const [falloGuardado, setFalloGuardado] = useState(false);
 
@@ -180,6 +180,7 @@ function FormularioCierre({
     setIncluyeBase(limpio.incluyeBase);
     setDejaTexto(limpio.dejaTexto);
     setNotas(limpio.notas);
+    setVerNota(false);
     setDatafonoTotal(limpio.datafonoTotal);
     setAunNo(limpio.aunNo);
     setGuardadoEn(null);
@@ -210,26 +211,19 @@ function FormularioCierre({
       {/* La clave hace que, si el servidor rechaza el cierre, la lista se consulte otra vez */}
       <PedidosAbiertosCierre key={error || "ok"} onCantidad={setAbiertos} />
 
-      {puedeAnotar && (
-        <p className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-100 px-3 py-2 text-xs text-slate-600">
-          <span>
-            {falloGuardado ? (
-              <span className="font-semibold text-red-600">No se pudo guardar tu avance; revisa la conexión.</span>
-            ) : guardadoEn ? (
-              <>
-                Avance guardado a las <span className="font-semibold">{horaCorta(guardadoEn)}</span> — puedes salir y seguir
-                después: lo que lleves contado se conserva hasta que cierres el turno.
-              </>
-            ) : (
-              "Lo que vayas contando se guarda solo. Puedes salir y seguir después."
-            )}
-          </span>
+      {puedeAnotar && (falloGuardado || guardadoEn) && (
+        <p className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+          {falloGuardado ? (
+            <span className="font-semibold text-red-600">No se pudo guardar tu avance; revisa la conexión.</span>
+          ) : (
+            <span>Avance guardado a las {horaCorta(guardadoEn)}. Puedes salir y seguir después.</span>
+          )}
           {guardadoEn && (
             <button
               type="button"
               onClick={empezarDeNuevo}
               disabled={ocupado}
-              className="cursor-pointer font-semibold text-slate-600 underline hover:text-slate-900 disabled:opacity-50"
+              className="cursor-pointer font-semibold underline hover:text-slate-700 disabled:opacity-50"
             >
               Empezar de nuevo
             </button>
@@ -237,43 +231,19 @@ function FormularioCierre({
         </p>
       )}
 
-      {(devueltoEfectivo > 0 || devuelto("TARJETA") > 0 || pendientes > 0) && (
-        <p className="rounded-xl border border-sky-200 bg-sky-50 p-3 text-sm text-sky-900">
-          {devueltoEfectivo > 0 && (
-            <>
-              Devolviste <span className="font-bold">{formatoPesos(devueltoEfectivo)}</span> en efectivo: ya está descontado de lo
-              esperado.{" "}
-            </>
-          )}
-          {devuelto("TARJETA") > 0 && (
-            <>
-              Devolviste <span className="font-bold">{formatoPesos(devuelto("TARJETA"))}</span> por tarjeta: el datáfono debe marcar
-              esa cantidad menos.{" "}
-            </>
-          )}
-          {pendientes > 0 && (
-            <>
-              Quedan <span className="font-bold">{pendientes}</span> solicitudes sin aprobar; se resuelven aparte y no frenan el cierre.
-            </>
-          )}
-        </p>
-      )}
-
-      <Paso numero={1} titulo="Gastos y devoluciones del turno">
-        <div className="space-y-2">
-          <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Gastos</p>
-          <GastosTurno
-            gastos={gastos}
-            onCambio={(nuevos) => onGastos?.(nuevos)}
-            puedeAnotar={puedeAnotar}
-            deshabilitado={ocupado}
-          />
-        </div>
+      <Paso numero={1} titulo="Gastos y devoluciones">
+        <GastosTurno
+          gastos={gastos}
+          onCambio={(nuevos) => onGastos?.(nuevos)}
+          puedeAnotar={puedeAnotar}
+          deshabilitado={ocupado}
+          compacto
+        />
 
         {entregadas.length > 0 && (
           <div className="space-y-2">
             <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">
-              Devoluciones entregadas en este turno (salen como gasto)
+              Devoluciones entregadas en este turno
             </p>
             <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white text-sm">
               {entregadas.map((d) => (
@@ -293,26 +263,14 @@ function FormularioCierre({
           </div>
         )}
 
-        <div className="space-y-2">
-          <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Devoluciones por entregar</p>
-          <PorEntregarCierre
-            lista={porEntregar.lista}
-            aunNo={aunNoVigentes}
-            onAunNo={alternarAunNo}
-            onEntregada={() => onRefrescar?.()}
-            puedeResponder={puedeAnotar}
-            deshabilitado={ocupado}
-          />
-        </div>
-
-        {gastosEfectivo + devueltoEfectivo > 0 && (
-          <p className="rounded-xl bg-slate-50 p-3 text-sm text-slate-600">
-            Del efectivo de la caja salieron{" "}
-            <span className="font-bold text-slate-900">{formatoPesos(gastosEfectivo + devueltoEfectivo)}</span> en este turno
-            ({formatoPesos(gastosEfectivo)} en gastos y {formatoPesos(devueltoEfectivo)} en devoluciones): ya están descontados de lo
-            esperado.
-          </p>
-        )}
+        <PorEntregarCierre
+          lista={porEntregar.lista}
+          aunNo={aunNoVigentes}
+          onAunNo={alternarAunNo}
+          onEntregada={() => onRefrescar?.()}
+          puedeResponder={puedeAnotar}
+          deshabilitado={ocupado}
+        />
       </Paso>
 
       <Paso numero={2} titulo="Cuenta el efectivo de la caja">
@@ -391,9 +349,7 @@ function FormularioCierre({
             {dejaPoco && " Estás dejando menos de lo apartado: el siguiente turno no podrá entregarlas completas."}
           </p>
         )}
-        <p className="text-xs text-slate-400">
-          Este valor queda guardado: al abrir el siguiente turno se compara contra lo que cuenten.
-        </p>
+
       </Paso>
 
       <Paso numero={4} titulo="Transferencias: anota los comprobantes">
@@ -408,6 +364,11 @@ function FormularioCierre({
       </Paso>
 
       <Paso numero={5} titulo="Datáfono (obligatorio)">
+        {devuelto("TARJETA") > 0 && (
+          <p className="text-xs text-slate-400">
+            Devolviste {formatoPesos(devuelto("TARJETA"))} por tarjeta: ya está descontado de lo que debe marcar el datáfono.
+          </p>
+        )}
         <DatafonoCierre
           total={datafonoTotal}
           onChange={setDatafonoTotal}
@@ -417,21 +378,33 @@ function FormularioCierre({
         />
       </Paso>
 
-      <Paso numero={6} titulo="Cancelaciones y devoluciones del turno (para revisar)">
-        <CancelacionesTurno turnoId={turno.id} devoluciones={ventas.devoluciones} pendientes={pendientes} />
-      </Paso>
+      {verNota ? (
+        <Paso numero={6} titulo="Notas (opcional)">
+          <textarea
+            value={notas}
+            onChange={(e) => setNotas(e.target.value)}
+            maxLength={255}
+            rows={2}
+            disabled={ocupado}
+            placeholder="Por ejemplo: faltan $2.000 por un vuelto mal dado"
+            className="block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+          />
+        </Paso>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setVerNota(true)}
+          className="cursor-pointer text-sm font-semibold text-slate-600 underline hover:text-slate-900"
+        >
+          + Agregar una nota al cierre
+        </button>
+      )}
 
-      <Paso numero={7} titulo="Notas (opcional)">
-        <textarea
-          value={notas}
-          onChange={(e) => setNotas(e.target.value)}
-          maxLength={255}
-          rows={2}
-          disabled={ocupado}
-          placeholder="Por ejemplo: faltan $2.000 por un vuelto mal dado"
-          className="block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-        />
-      </Paso>
+      {pendientes > 0 && (
+        <p className="text-xs text-slate-400">
+          Quedan {pendientes} {pendientes === 1 ? "solicitud" : "solicitudes"} sin aprobar; se resuelven aparte y no frenan el cierre.
+        </p>
+      )}
 
       {error && (
         <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
@@ -447,7 +420,7 @@ function FormularioCierre({
 
       {sinResponder && (
         <p className="text-right text-sm font-semibold text-amber-600">
-          Dime si ya entregaste cada devolución por entregar (paso 1).
+          Indica si ya entregaste cada devolución por entregar (paso 1).
         </p>
       )}
 

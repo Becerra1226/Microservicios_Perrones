@@ -64,6 +64,7 @@ function DetalleTurnoCerrado({ turno, ventas: ventasDadas, comprobantes: comprob
       <div className="flex gap-2">
         {botonPestana("cuadre", "Cuadre del cierre")}
         {botonPestana("ventas", `Resumen de ventas${ventas ? ` (${ventas.facturas})` : ""}`)}
+        {botonPestana("cancelaciones", "Cancelaciones")}
       </div>
 
       {pestana === "cuadre" && (
@@ -91,16 +92,6 @@ function DetalleTurnoCerrado({ turno, ventas: ventasDadas, comprobantes: comprob
             </div>
           )}
 
-          {ventas && (
-            <div className="space-y-3 rounded-xl border border-slate-200 p-4">
-              <p className="font-bold text-slate-900">Cancelaciones y devoluciones del turno</p>
-              <CancelacionesTurno
-                turnoId={turno.id}
-                devoluciones={ventas.devoluciones}
-                pendientes={Number(turno.solicitudes_pendientes || 0)}
-              />
-            </div>
-          )}
 
           {comprobantes && comprobantes.lista.length > 0 && (
             <div className="space-y-2 rounded-xl border border-slate-200 p-4">
@@ -122,6 +113,8 @@ function DetalleTurnoCerrado({ turno, ventas: ventasDadas, comprobantes: comprob
           )}
         </div>
       )}
+
+      {pestana === "cancelaciones" && <CancelacionesTurno turnoId={turno.id} />}
 
       {pestana === "ventas" && (
         <>

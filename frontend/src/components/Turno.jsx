@@ -8,6 +8,7 @@ import { useTurno } from "../context/TurnoContext";
 import DetalleTurnoCerrado from "./DetalleTurnoCerrado";
 import ResumenDeVentas from "./ResumenDeVentas";
 import MisSolicitudes from "./MisSolicitudes";
+import CancelacionesTurno from "./CancelacionesTurno";
 import DiferenciaCaja from "./DiferenciaCaja";
 import Modal from "./admin/Modal";
 
@@ -36,6 +37,7 @@ function Turno() {
   const [aviso, setAviso] = useState("");
   const [vista, setVista] = useState("turno"); // "turno" | "hoy"
   const [detalle, setDetalle] = useState(null);
+  const [verCancelaciones, setVerCancelaciones] = useState(false);
 
   const cargar = useCallback(async () => {
     try {
@@ -265,6 +267,20 @@ function Turno() {
           ) : (
             hoy && <ResumenDeVentas key="hoy" resumen={hoy} puedeSolicitar={Boolean(turno)} onCambio={cargar} />
           )}
+        </section>
+      )}
+
+      {turno && (
+        <section className="space-y-3">
+          <button
+            type="button"
+            onClick={() => setVerCancelaciones((v) => !v)}
+            aria-expanded={verCancelaciones}
+            className="cursor-pointer text-sm font-semibold text-slate-600 underline hover:text-slate-900"
+          >
+            {verCancelaciones ? "Ocultar" : "Ver"} lo que se canceló en este turno
+          </button>
+          {verCancelaciones && <CancelacionesTurno turnoId="actual" />}
         </section>
       )}
 

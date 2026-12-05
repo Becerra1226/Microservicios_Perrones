@@ -13,9 +13,8 @@ import { formatoPesos } from "../utils/formato";
 function PorEntregarCierre({ lista, aunNo, onAunNo, onEntregada, puedeResponder = true, deshabilitado = false }) {
   const [entregando, setEntregando] = useState(null);
 
-  if (lista.length === 0) {
-    return <p className="text-sm text-slate-400">No hay devoluciones aprobadas por entregar.</p>;
-  }
+  // Sin devoluciones por entregar no se muestra nada: el cierre no se llena de avisos vacíos
+  if (lista.length === 0) return null;
 
   const total = lista.reduce((suma, s) => suma + s.valor_devolver, 0);
 
@@ -27,7 +26,7 @@ function PorEntregarCierre({ lista, aunNo, onAunNo, onEntregada, puedeResponder 
           Hay {lista.length} {lista.length === 1 ? "devolución aprobada" : "devoluciones aprobadas"} sin entregar al cliente (
           {formatoPesos(total)}).
           {puedeResponder
-            ? " Dime si ya la devolviste: si no, ese dinero se aparta en la caja para que lo entregue el siguiente turno."
+            ? " Indica si ya la devolviste: si no, ese dinero se aparta en la caja para que lo entregue el siguiente turno."
             : " Ese dinero debe quedar apartado en la caja."}
         </span>
       </p>

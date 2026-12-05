@@ -9,6 +9,7 @@ import {
 import { obtenerCancelaciones } from "../../API/ordenesApi";
 import { MIN_MOTIVO, MAX_MOTIVO } from "../ModalMotivo";
 import { nombreDeMetodo } from "../../utils/metodosPago";
+import { salioDeCocina, totalPerdido } from "../../utils/cancelaciones";
 import { TIPOS_SOLICITUD, ESTADOS_SOLICITUD, fechaHoraCorta } from "../../utils/solicitudes";
 import { formatoPesos, mensajeDe, fechaLocal } from "../../utils/formato";
 
@@ -290,7 +291,8 @@ function Cancelaciones() {
     return () => clearTimeout(carga);
   }, [consultar]);
 
-  const total = (lista || []).reduce((s, c) => s + Number(c.valor), 0);
+  // Solo lo que ya había salido de la cocina es una pérdida
+  const total = totalPerdido(lista || []);
 
   return (
     <div className="space-y-4">
@@ -362,7 +364,7 @@ function Cancelaciones() {
                       <>
                         {c.cantidad}× {c.nombre_producto}
                         <span className="block text-xs text-slate-400">
-                          {c.estado_orden === "ENTREGADA" ? "ya entregado" : "pedido en curso"}
+                          {salioDeCocina(c) ? "ya había salido" : "no alcanzó a salir"}
                         </span>
                       </>
                     ) : (
@@ -371,7 +373,9 @@ function Cancelaciones() {
                   </td>
                   <td className="px-4 py-3 text-slate-700">“{c.motivo}”</td>
                   <td className="px-4 py-3">{c.usuario_nombre}</td>
-                  <td className="px-4 py-3 text-right tabular-nums">{formatoPesos(c.valor)}</td>
+                  <td className="px-4 py-3 text-right tabular-nums">
+                    {salioDeCocina(c) ? formatoPesos(c.valor) : <span className="text-slate-300">—</span>}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -381,7 +385,10 @@ function Cancelaciones() {
                   <td className="px-4 py-3" colSpan={5}>
                     {lista.length} {lista.length === 1 ? "cancelación" : "cancelaciones"}
                   </td>
-                  <td className="px-4 py-3 text-right">{formatoPesos(total)}</td>
+                  <td className="px-4 py-3 text-right">
+                    <span className="block text-xs font-normal text-slate-500">Perdido</span>
+                    {formatoPesos(total)}
+                  </td>
                 </tr>
               </tfoot>
             )}
@@ -389,8 +396,8 @@ function Cancelaciones() {
         </div>
       )}
       <p className="text-xs text-slate-400">
-        Aquí aparecen las cancelaciones de pedidos y de productos que no estaban cobrados. Los productos ya cobrados
-        pasan por solicitud (pestañas de arriba).
+        Aquí aparecen las cancelaciones de pedidos y de productos que no estaban cobrados. Solo cuenta como pérdida lo que
+        ya había salido de la cocina. Los productos ya cobrados pasan por solicitud (pestañas de arriba).
       </p>
     </div>
   );

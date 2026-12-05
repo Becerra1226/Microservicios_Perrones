@@ -2,7 +2,8 @@ const axios = require("axios");
 
 // Cosas que comparten los controladores de facturación: errores con código HTTP, valores en
 // pesos y las llamadas a los otros servicios (Órdenes y Turnos). Siempre reenvían el token de
-// quien hace la petición, así cada servicio sabe quién es.
+// quien hace la petición, así cada servicio sabe quién es. Las llamadas a Órdenes que cambian
+// dinero o estados (pago, anular, cambiar producto) además llevan la clave interna.
 
 const METODOS_VALIDOS = ["EFECTIVO", "TARJETA", "TRANSFERENCIA"];
 // decimal(10,2) admite hasta 99.999.999,99; en pesos enteros el tope es este
@@ -52,8 +53,10 @@ function errorDeOrdenes(error) {
   return new ErrorDeServicio(502, "Error al consultar el servicio de órdenes");
 }
 
+// Además del token de quien hace la petición, manda la clave interna: así Órdenes sabe que
+// la llamada viene de Facturación y no directamente del navegador de un usuario.
 const opcionesOrdenes = (authorization) => ({
-  headers: { Authorization: authorization },
+  headers: { Authorization: authorization, "X-Clave-Interna": process.env.INTERNAL_KEY },
   timeout: 5000,
 });
 

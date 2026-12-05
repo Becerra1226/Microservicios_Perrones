@@ -69,12 +69,17 @@ async function marcarOrdenPagada(orden_id, authorization, subtotal) {
 
 // =====================================
 // Obtener todas las facturas
+// El ADMIN ve todas; un cajero, solo las que cobró él.
 // =====================================
 router.get("/facturas", async (req, res) => {
   try {
     const result = await facturacionModel.getFacturas();
 
-    res.json(result);
+    if (req.usuario.rol === "ADMIN") {
+      return res.json(result);
+    }
+
+    res.json(result.filter((f) => String(f.usuario_id) === String(req.usuario.sub)));
   } catch (error) {
     console.error(error);
 
@@ -131,6 +136,13 @@ router.get("/facturas/:id", async (req, res) => {
     if (!factura) {
       return res.status(404).json({
         error: "Factura no encontrada",
+      });
+    }
+
+    // Un cajero solo ve las ventas que cobró él (las viejas sin cajero, solo el ADMIN)
+    if (req.usuario.rol !== "ADMIN" && String(factura.usuario_id) !== String(req.usuario.sub)) {
+      return res.status(403).json({
+        error: "Solo puedes ver las ventas que cobraste tú",
       });
     }
 

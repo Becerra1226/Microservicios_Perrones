@@ -67,6 +67,8 @@ services:
       TZ: America/Bogota
       JWT_SECRET: ${JWT_SECRET:?Falta JWT_SECRET, copia .env.example a .env y completa el valor}
       PRODUCTOS_URL: http://productos:3001
+      # Clave compartida con facturacion: sin ella ordenes rechaza marcar pagos, anular o cambiar productos
+      INTERNAL_KEY: ${INTERNAL_KEY:?Falta INTERNAL_KEY, agregala al .env (mira .env.example)}
     depends_on:
       - mysql-server # <-- Añadido
       - productos
@@ -111,6 +113,8 @@ services:
       JWT_SECRET: ${JWT_SECRET:?Falta JWT_SECRET, copia .env.example a .env y completa el valor}
       ORDENES_URL: http://ordenes:3002
       TURNOS_URL: http://turnos:3005
+      # La misma clave que usa ordenes: facturacion la envia al marcar pagos, anular o cambiar productos
+      INTERNAL_KEY: ${INTERNAL_KEY:?Falta INTERNAL_KEY, agregala al .env (mira .env.example)}
     depends_on:
       - mysql-server # <-- Añadido
       - ordenes

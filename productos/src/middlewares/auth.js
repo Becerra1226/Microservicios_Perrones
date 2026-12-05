@@ -1,3 +1,4 @@
+const crypto = require("crypto");
 const { verificar } = require("../utils/jwt");
 
 // publicas: rutas que no necesitan token, con el formato "METODO /ruta"
@@ -47,4 +48,36 @@ function requireRol(...roles) {
   };
 }
 
-module.exports = { requireAuth, requireRol };
+// Compara dos textos sin dar pistas por el tiempo que tarda la comparación.
+function iguales(a, b) {
+  const hash = (texto) => crypto.createHash("sha256").update(texto).digest();
+  return crypto.timingSafeEqual(hash(a), hash(b));
+}
+
+// Para rutas que solo debe llamar OTRO SERVICIO (por ejemplo, facturación marcando una orden
+// como pagada), nunca el navegador. El servicio que llama manda la clave compartida
+// INTERNAL_KEY en el encabezado X-Clave-Interna; el navegador no la conoce. Va DESPUÉS de
+// requireAuth: la persona sigue identificada por su token (queda en los registros), pero con
+// el token solo no alcanza. Si el servidor no tiene la clave configurada, rechaza todo.
+// Ejemplo: router.patch("/ordenes/:id/pago", requireServicio(), handler)
+function requireServicio() {
+  return (req, res, next) => {
+    const esperada = process.env.INTERNAL_KEY;
+    if (!esperada) {
+      console.error("Falta INTERNAL_KEY: se rechazan las rutas internas");
+      return res
+        .status(500)
+        .json({ error: "Error de configuración: falta la clave interna del sistema" });
+    }
+
+    const recibida = req.headers["x-clave-interna"];
+    if (typeof recibida !== "string" || !iguales(recibida, esperada)) {
+      return res
+        .status(403)
+        .json({ error: "Esta acción solo la puede hacer el sistema, no se puede pedir directamente" });
+    }
+    return next();
+  };
+}
+
+module.exports = { requireAuth, requireRol, requireServicio };

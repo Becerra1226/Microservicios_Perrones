@@ -2,7 +2,7 @@ const express = require("express");
 const router = express.Router();
 const axios = require("axios");
 const ordenesModel = require("../models/ordenesModel");
-const { requireRol } = require("../middlewares/auth");
+const { requireRol, requireServicio } = require("../middlewares/auth");
 
 // Estado de servicio de la orden y estado de cobro son independientes
 const ESTADOS = ["PENDIENTE", "LISTA", "ENTREGADA", "CANCELADA"];
@@ -852,7 +852,7 @@ router.post("/ordenes/:id/cancelar-producto", async (req, res) => {
 // Cambia un producto de una orden YA PAGADA por otro (lo llama el MS Facturación, que cobra el
 // excedente o devuelve la diferencia). La orden vuelve a preparación con el producto nuevo.
 // POST /ordenes/:id/cambiar-producto   { detalle_id, cantidad?, producto_id, referencia }
-router.post("/ordenes/:id/cambiar-producto", async (req, res) => {
+router.post("/ordenes/:id/cambiar-producto", requireServicio(), async (req, res) => {
   try {
     const id = idValido(req.params.id);
     const { detalle_id, cantidad, producto_id, referencia } = req.body || {};
@@ -920,7 +920,7 @@ router.post("/ordenes/:id/cambiar-producto", async (req, res) => {
 // Anula una orden YA PAGADA (solo ADMIN; lo llama el MS Facturación cuando el admin aprueba
 // una anulación). Queda CANCELADA y sigue PAGADA. Si ya estaba anulada responde bien, para
 // poder reintentar. Una orden sin pagar no se anula: se cancela con PATCH /ordenes/:id/estado.
-router.post("/ordenes/:id/anular", requireRol("ADMIN"), async (req, res) => {
+router.post("/ordenes/:id/anular", requireRol("ADMIN"), requireServicio(), async (req, res) => {
   try {
     const id = idValido(req.params.id);
 
@@ -971,7 +971,7 @@ router.post("/ordenes/:id/anular", requireRol("ADMIN"), async (req, res) => {
 // Lo usa el MS Facturación al emitir (PAGADA) o al deshacer (PENDIENTE) una factura.
 // Al marcar PAGADA puede enviar el subtotal que cobró: si la orden ya cambió
 // (por ejemplo, le agregaron productos), el cobro se rechaza.
-router.patch("/ordenes/:id/pago", async (req, res) => {
+router.patch("/ordenes/:id/pago", requireServicio(), async (req, res) => {
   try {
     const id = idValido(req.params.id);
     const { estado_pago, subtotal } = req.body || {};

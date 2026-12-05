@@ -19,7 +19,7 @@ import ModalMotivo from "./ModalMotivo";
 import ModalCancelarProducto from "./ModalCancelarProducto";
 import ModalCambiarProducto from "./ModalCambiarProducto";
 import { leerIntento, borrarIntento } from "../utils/ventaEnCurso";
-import { leerNotas, limpiarNotasViejas } from "../utils/notasPedido";
+import { leerNotas, leerQuienTomo, limpiarNotasViejas } from "../utils/notasPedido";
 import { armarComanda, imprimirComanda, lineasDeDetalle } from "../utils/comanda";
 
 // Cada cuánto se refresca el tablero solo (por si hay varios cajeros)
@@ -394,6 +394,7 @@ function Mesas() {
                     {(() => {
                       const tandas = agruparPorTanda(orden.detalle || []);
                       const notas = leerNotas(orden.id);
+                      const quienTomo = leerQuienTomo(orden.id);
 
                       return tandas.map(([ronda, lineas]) => (
                         <div
@@ -412,11 +413,8 @@ function Mesas() {
                                     lugar: detalle?.nombre || `Mesa ${seleccionada}`,
                                     codigo: orden.codigo,
                                     tanda: tandas.length > 1 ? ronda : null,
-                                    lineas: lineasDeDetalle(lineas),
-                                    notas: (notas[ronda] || []).map((n) => ({
-                                      nombre: n.nombre,
-                                      sin: n.sin,
-                                    })),
+                                    lineas: lineasDeDetalle(lineas, notas[ronda]),
+                                    tomo: quienTomo[ronda] ?? null,
                                     reimpresion: true,
                                   }),
                                 )

@@ -28,13 +28,13 @@ import {
   leerContexto,
   limpiarVentaEnCurso,
 } from "../utils/pedido";
-import { guardarNotas } from "../utils/notasPedido";
+import { guardarNotas, guardarQuienTomo } from "../utils/notasPedido";
+import { obtenerUsuarioSesion } from "../API/http";
 import {
   armarComanda,
   imprimirComanda,
   lineasDeCarrito,
   lugarDe,
-  notasDeCarrito,
 } from "../utils/comanda";
 
 // Ventana centrada para avisar el resultado del cobro (reemplaza el alert del navegador)
@@ -407,7 +407,10 @@ function PasarelaPagoVista({
         }));
 
         // Las notas ("sin cebolla"...) quedan en este navegador para el panel de la mesa
-        if (mesa !== null) guardarNotas(ordenId, 1, orden);
+        if (mesa !== null) {
+          guardarNotas(ordenId, 1, orden);
+          guardarQuienTomo(ordenId, 1, obtenerUsuarioSesion()?.nombre);
+        }
       }
 
       // 3. Formatear los pagos para MS de Facturación
@@ -453,7 +456,7 @@ function PasarelaPagoVista({
             lugar: lugarDe(mesa),
             tanda: 1,
             lineas: lineasDeCarrito(orden),
-            notas: notasDeCarrito(orden),
+            tomo: obtenerUsuarioSesion()?.nombre ?? null,
           }),
         );
         limpiarVentaEnCurso();

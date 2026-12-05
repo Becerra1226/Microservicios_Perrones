@@ -8,13 +8,13 @@ import {
   iniciarContexto,
   limpiarVentaEnCurso,
 } from "../utils/pedido";
-import { guardarNotas } from "../utils/notasPedido";
+import { guardarNotas, guardarQuienTomo } from "../utils/notasPedido";
+import { obtenerUsuarioSesion } from "../API/http";
 import {
   armarComanda,
   imprimirComanda,
   lineasDeCarrito,
   lugarDe,
-  notasDeCarrito,
 } from "../utils/comanda";
 import {
   ArrowLeft,
@@ -217,13 +217,15 @@ function Ordenes() {
         paga_al_final: true,
       });
       guardarNotas(creada.orden_id, 1, orden);
+      const tomo = obtenerUsuarioSesion()?.nombre ?? null;
+      guardarQuienTomo(creada.orden_id, 1, tomo);
       imprimirComanda(
         armarComanda({
           lugar: lugarDe(contexto.mesa),
           codigo: creada.codigo ?? null,
           tanda: 1,
           lineas: lineasDeCarrito(orden),
-          notas: notasDeCarrito(orden),
+          tomo,
         }),
       );
       limpiarVentaEnCurso();
@@ -246,13 +248,15 @@ function Ordenes() {
         armarProductos(orden),
       );
       guardarNotas(contexto.ordenId, resultado.ronda, orden);
+      const tomo = obtenerUsuarioSesion()?.nombre ?? null;
+      guardarQuienTomo(contexto.ordenId, resultado.ronda, tomo);
       imprimirComanda(
         armarComanda({
           lugar: lugarDe(contexto.mesa),
           codigo: contexto.codigo,
           tanda: resultado.ronda,
           lineas: lineasDeCarrito(orden),
-          notas: notasDeCarrito(orden),
+          tomo,
         }),
       );
       limpiarVentaEnCurso();

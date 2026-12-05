@@ -7,6 +7,7 @@ import { obtenerProductos } from "../API/productosApi";
 import { METODOS_PAGO } from "../utils/metodosPago";
 import { estaDisponible, formatoPesos, mensajeDe } from "../utils/formato";
 import { armarComanda, imprimirComanda, lugarDe } from "../utils/comanda";
+import { obtenerUsuarioSesion } from "../API/http";
 
 // Identifica este cambio: si la petición se repite (doble clic, reintento) el servidor lo registra una sola vez
 const nuevaReferencia = () =>
@@ -95,7 +96,8 @@ function CambioProducto({ factura, lineaInicial, onHecho, onCerrar, onOcupado })
         armarComanda({
           lugar: lugarDe(pedido?.mesa),
           codigo: pedido?.codigo ?? factura.codigo ?? null,
-          lineas: [{ cantidad, nombre: nuevo.nombre, extras: [] }],
+          lineas: [{ cantidad, nombre: nuevo.nombre, extras: [], sin: [] }],
+          cambioPor: obtenerUsuarioSesion()?.nombre ?? null,
         }),
       );
       onHecho(respuesta.mensaje);

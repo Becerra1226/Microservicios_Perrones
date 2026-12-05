@@ -1,10 +1,12 @@
 // Comanda: el ticket que se imprime para la cocina.
 //
 // Se arma en el navegador y se imprime en un papel angosto (rollo de 80 mm). Lleva el
-// lugar (mesa o venta sin número), la hora, los productos por tanda y las notas del
-// cliente ("sin cebolla"). No cambia nada en el servidor ni en el estado del pedido.
+// lugar (mesa o venta sin número), la hora, quién tomó el pedido y los productos por
+// tanda. Debajo de cada producto van sus extras ("+ Tocineta") y lo que el cliente no
+// quiere ("- Sin cebolla"). No cambia nada en el servidor ni en el estado del pedido.
 
-// Las líneas del carrito: cada producto con sus extras agrupados ("2× Queso extra").
+// Las líneas del carrito: cada producto con sus extras agrupados ("2× Queso extra")
+// y lo que se quita ("Sin cebolla").
 export function lineasDeCarrito(carrito) {
   return (carrito || []).map((item) => {
     const porExtra = new Map();
@@ -20,24 +22,23 @@ export function lineasDeCarrito(carrito) {
       extras: [...porExtra.values()].map((e) =>
         e.veces > 1 ? `${e.veces}× ${e.nombre}` : e.nombre,
       ),
+      sin: [...(item.sin || [])],
     };
   });
 }
 
-// Las notas del carrito: solo los productos que tienen algo que quitar.
-export function notasDeCarrito(carrito) {
-  return (carrito || [])
-    .filter((item) => item.sin && item.sin.length > 0)
-    .map((item) => ({ nombre: item.nombre, sin: item.sin }));
-}
-
-// Las líneas de una orden ya guardada (las que devuelve el servidor).
-export function lineasDeDetalle(detalle) {
-  return (detalle || []).map((linea) => ({
-    cantidad: Number(linea.cantidad) || 1,
-    nombre: linea.nombre_producto,
-    extras: [],
-  }));
+// Las líneas de una orden ya guardada (las que devuelve el servidor). Las notas guardadas
+// en el navegador ({ nombre, sin }) se pegan al producto que tiene ese nombre.
+export function lineasDeDetalle(detalle, notas = []) {
+  return (detalle || []).map((linea) => {
+    const nota = (notas || []).find((n) => n.nombre === linea.nombre_producto);
+    return {
+      cantidad: Number(linea.cantidad) || 1,
+      nombre: linea.nombre_producto,
+      extras: [],
+      sin: nota ? [...nota.sin] : [],
+    };
+  });
 }
 
 // El texto del lugar: "Mesa 4" o "Venta sin número".
@@ -46,8 +47,18 @@ export function lugarDe(mesa) {
 }
 
 // Junta los datos de una comanda. `hora` por defecto es ahora.
-export function armarComanda({ lugar, codigo = null, tanda = null, lineas, notas = [], reimpresion = false, hora = new Date() }) {
-  return { lugar, codigo, tanda, lineas, notas, reimpresion, hora };
+// tomo: quién tomó el pedido. cambioPor: quién hizo el cambio de producto.
+export function armarComanda({
+  lugar,
+  codigo = null,
+  tanda = null,
+  lineas,
+  tomo = null,
+  cambioPor = null,
+  reimpresion = false,
+  hora = new Date(),
+}) {
+  return { lugar, codigo, tanda, lineas, tomo, cambioPor, reimpresion, hora };
 }
 
 function escapar(texto) {
@@ -57,6 +68,12 @@ function escapar(texto) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+// "Sin cebolla" se imprime tal cual; si la nota viene sin ese "Sin" se lo ponemos.
+function textoSin(nota) {
+  const texto = String(nota ?? "").trim();
+  return /^sin\b/i.test(texto) ? texto : `Sin ${texto}`;
 }
 
 function textoHora(fecha) {
@@ -71,15 +88,16 @@ export function htmlComanda(comanda) {
     .map(
       (l) =>
         `<div class="linea"><span class="cant">${escapar(l.cantidad)}x</span> ${escapar(l.nombre)}</div>` +
-        (l.extras || []).map((e) => `<div class="extra">+ ${escapar(e)}</div>`).join(""),
+        (l.extras || []).map((e) => `<div class="extra">+ ${escapar(e)}</div>`).join("") +
+        (l.sin || []).map((s) => `<div class="sin">- ${escapar(textoSin(s))}</div>`).join(""),
     )
     .join("");
 
-  const notas = comanda.notas.length
-    ? `<div class="sep"></div><div class="notas"><div class="titulo-notas">NOTAS</div>${comanda.notas
-        .map((n) => `<div>${escapar(n.nombre)}: <b>SIN ${escapar(n.sin.join(", "))}</b></div>`)
-        .join("")}</div>`
-    : "";
+  const quien = comanda.cambioPor
+    ? `Cambio por: ${comanda.cambioPor}`
+    : comanda.tomo
+      ? `Tomó: ${comanda.tomo}`
+      : "";
 
   return `<!DOCTYPE html>
 <html lang="es"><head><meta charset="utf-8"><title>Comanda</title>
@@ -94,15 +112,15 @@ export function htmlComanda(comanda) {
   .linea { font-size: 17px; font-weight: bold; margin-top: 1.5mm; }
   .cant { display: inline-block; min-width: 9mm; }
   .extra { font-size: 13px; padding-left: 9mm; }
-  .titulo-notas { font-weight: bold; }
+  .sin { font-size: 14px; font-weight: bold; padding-left: 9mm; }
 </style></head><body>
 <div class="lugar">${escapar(comanda.lugar)}</div>
 ${comanda.codigo ? `<div class="centro">${escapar(comanda.codigo)}</div>` : ""}
 <div class="centro">${comanda.tanda ? `Tanda ${escapar(comanda.tanda)} - ` : ""}${escapar(textoHora(comanda.hora))}</div>
+${quien ? `<div class="centro">${escapar(quien)}</div>` : ""}
 ${comanda.reimpresion ? '<div class="reimp">REIMPRESION</div>' : ""}
 <div class="sep"></div>
 ${lineas}
-${notas}
 <div class="sep"></div>
 </body></html>`;
 }

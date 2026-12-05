@@ -2,7 +2,9 @@ import { useState, useEffect } from "react";
 import { Loader2 } from "lucide-react";
 import ResumenCierre from "./ResumenCierre";
 import ResumenDeVentas from "./ResumenDeVentas";
-import { obtenerComprobantesDeTurno } from "../API/turnosApi";
+import CancelacionesTurno from "./CancelacionesTurno";
+import { obtenerComprobantesDeTurno, obtenerGastosDeTurno } from "../API/turnosApi";
+import { nombreDeMetodo } from "../utils/metodosPago";
 import { obtenerVentasDelTurno } from "../API/facturacionApi";
 import { formatoPesos, mensajeDe } from "../utils/formato";
 
@@ -13,31 +15,36 @@ const soloHora = (fecha) =>
 // se contó, lo que quedó, transferencias y datáfono, más cada comprobante anotado) y pestaña
 // "Resumen de ventas" (las facturas de ese turno, con el filtro por método de pago).
 //   turno: el turno (con su foto del cierre)
-//   ventas / comprobantes: opcionales; si el que lo usa ya los cargó, se pasan para no pedirlos otra vez
-function DetalleTurnoCerrado({ turno, ventas: ventasDadas, comprobantes: comprobantesDados }) {
+//   ventas / comprobantes / gastos: opcionales; si el que lo usa ya los cargó, se pasan para no pedirlos otra vez
+function DetalleTurnoCerrado({ turno, ventas: ventasDadas, comprobantes: comprobantesDados, gastos: gastosDados }) {
   const [pestana, setPestana] = useState("cuadre");
   const [datos, setDatos] = useState({
     ventas: ventasDadas || null,
     comprobantes: comprobantesDados || null,
+    gastos: gastosDados || null,
     error: "",
   });
 
   useEffect(() => {
-    if (ventasDadas && comprobantesDados) return undefined;
+    if (ventasDadas && comprobantesDados && gastosDados) return undefined;
 
     let activo = true;
     const carga = setTimeout(() => {
-      Promise.all([obtenerVentasDelTurno(turno.id), obtenerComprobantesDeTurno(turno.id)])
-        .then(([ventas, comprobantes]) => activo && setDatos({ ventas, comprobantes, error: "" }))
+      Promise.all([
+        obtenerVentasDelTurno(turno.id),
+        obtenerComprobantesDeTurno(turno.id),
+        obtenerGastosDeTurno(turno.id),
+      ])
+        .then(([ventas, comprobantes, gastos]) => activo && setDatos({ ventas, comprobantes, gastos, error: "" }))
         .catch((err) => activo && setDatos((anterior) => ({ ...anterior, error: mensajeDe(err) })));
     }, 0);
     return () => {
       activo = false;
       clearTimeout(carga);
     };
-  }, [turno.id, ventasDadas, comprobantesDados]);
+  }, [turno.id, ventasDadas, comprobantesDados, gastosDados]);
 
-  const { ventas, comprobantes, error } = datos;
+  const { ventas, comprobantes, gastos, error } = datos;
 
   const botonPestana = (clave, texto) => (
     <button
@@ -62,6 +69,38 @@ function DetalleTurnoCerrado({ turno, ventas: ventasDadas, comprobantes: comprob
       {pestana === "cuadre" && (
         <div className="space-y-4">
           <ResumenCierre turno={turno} />
+
+          {gastos && gastos.lista.length > 0 && (
+            <div className="space-y-2 rounded-xl border border-slate-200 p-4">
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+                Gastos anotados ({gastos.cantidad}) · {formatoPesos(gastos.total)}
+              </p>
+              <ul className="divide-y divide-slate-100 text-sm">
+                {gastos.lista.map((g) => (
+                  <li key={g.id} className="flex items-center justify-between gap-3 py-1.5">
+                    <span className="min-w-0">
+                      <span className="block truncate font-medium text-slate-800">{g.motivo}</span>
+                      <span className="block text-xs text-slate-400">
+                        {nombreDeMetodo(g.metodo_pago)} · {soloHora(g.creado_en)} · {g.registrado_por}
+                      </span>
+                    </span>
+                    <span className="font-bold tabular-nums text-slate-900">{formatoPesos(g.valor)}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {ventas && (
+            <div className="space-y-3 rounded-xl border border-slate-200 p-4">
+              <p className="font-bold text-slate-900">Cancelaciones y devoluciones del turno</p>
+              <CancelacionesTurno
+                turnoId={turno.id}
+                devoluciones={ventas.devoluciones}
+                pendientes={Number(turno.solicitudes_pendientes || 0)}
+              />
+            </div>
+          )}
 
           {comprobantes && comprobantes.lista.length > 0 && (
             <div className="space-y-2 rounded-xl border border-slate-200 p-4">

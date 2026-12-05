@@ -25,6 +25,77 @@ export const obtenerCuadre = async () => {
   }
 };
 
+// ---- Gastos del turno abierto (imprevistos que salen de la caja o se pagan con otro método) ----
+// Todas devuelven { cantidad, total, por_metodo: { EFECTIVO|TARJETA|TRANSFERENCIA: { total, cantidad } },
+//                   lista: [{ id, motivo, valor, metodo_pago, registrado_por, creado_en }] }
+export const obtenerGastos = async () => {
+  try {
+    const { data } = await api.get("/turnos/actual/gastos");
+    return data;
+  } catch (error) {
+    throw errorDeApi(error, "No se pudieron consultar los gastos");
+  }
+};
+
+// cuerpo: { motivo, valor, metodo_pago? (EFECTIVO por defecto) }
+export const agregarGasto = async (cuerpo) => {
+  try {
+    const { data } = await api.post("/turnos/actual/gastos", cuerpo);
+    return data;
+  } catch (error) {
+    throw errorDeApi(error, "No se pudo registrar el gasto");
+  }
+};
+
+export const borrarGasto = async (id) => {
+  try {
+    const { data } = await api.delete(`/turnos/actual/gastos/${id}`);
+    return data;
+  } catch (error) {
+    throw errorDeApi(error, "No se pudo borrar el gasto");
+  }
+};
+
+// Gastos de un turno cualquiera (ADMIN) o del propio (cajero)
+export const obtenerGastosDeTurno = async (id) => {
+  try {
+    const { data } = await api.get(`/turnos/${id}/gastos`);
+    return data;
+  } catch (error) {
+    throw errorDeApi(error, "No se pudieron consultar los gastos del turno");
+  }
+};
+
+// ---- Cancelaciones del turno: { cantidad, total, lista } (pedidos y productos con su motivo) ----
+// id: el número de un turno, o "actual" para mi turno abierto
+export const obtenerCancelacionesDeTurno = async (id = "actual") => {
+  try {
+    const { data } = await api.get(id === "actual" ? "/turnos/actual/cancelaciones" : `/turnos/${id}/cancelaciones`);
+    return data;
+  } catch (error) {
+    throw errorDeApi(error, "No se pudieron consultar las cancelaciones del turno");
+  }
+};
+
+// ---- Cierre guardado: lo que el cajero lleva diligenciado queda en el servidor, ligado al turno ----
+// guardarBorrador devuelve { datos, actualizado_en }
+export const guardarBorrador = async (datos) => {
+  try {
+    const { data } = await api.put("/turnos/actual/borrador", { datos });
+    return data.borrador;
+  } catch (error) {
+    throw errorDeApi(error, "No se pudo guardar el avance del cierre");
+  }
+};
+
+export const descartarBorrador = async () => {
+  try {
+    await api.delete("/turnos/actual/borrador");
+  } catch (error) {
+    throw errorDeApi(error, "No se pudo descartar el avance del cierre");
+  }
+};
+
 // Pedidos abiertos de todos los cajeros (impiden cerrar el turno): { total, pedidos }
 export const obtenerPedidosAbiertos = async () => {
   try {

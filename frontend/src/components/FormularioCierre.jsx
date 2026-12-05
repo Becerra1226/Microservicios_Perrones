@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Loader2 } from "lucide-react";
 import PanelDenominaciones from "./PanelDenominaciones";
 import DiferenciaCaja from "./DiferenciaCaja";
@@ -6,7 +6,43 @@ import { conteoParaEnviar, totalConteo } from "../utils/denominaciones";
 import ComprobantesTransferencia from "./ComprobantesTransferencia";
 import DatafonoCierre from "./DatafonoCierre";
 import PedidosAbiertosCierre from "./PedidosAbiertosCierre";
+import GastosTurno from "./GastosTurno";
+import PorEntregarCierre from "./PorEntregarCierre";
+import CancelacionesTurno from "./CancelacionesTurno";
+import { guardarBorrador, descartarBorrador } from "../API/turnosApi";
+import { nombreDeMetodo } from "../utils/metodosPago";
+import { fechaHoraCorta } from "../utils/solicitudes";
 import { formatoPesos } from "../utils/formato";
+
+const SIN_GASTOS = {
+  cantidad: 0,
+  total: 0,
+  por_metodo: {
+    EFECTIVO: { total: 0, cantidad: 0 },
+    TARJETA: { total: 0, cantidad: 0 },
+    TRANSFERENCIA: { total: 0, cantidad: 0 },
+  },
+  lista: [],
+};
+const SIN_POR_ENTREGAR = { cantidad: 0, total: 0, lista: [] };
+
+// Lo que el cajero lleva diligenciado, en la forma en que se guarda en el servidor. Si no hay
+// avance guardado (o trae basura) se usan los valores de partida.
+function datosIniciales(guardado, datafonoSinVentas) {
+  const g = guardado && typeof guardado === "object" ? guardado : {};
+  return {
+    conteo: g.conteo && typeof g.conteo === "object" ? g.conteo : {},
+    incluyeBase: typeof g.incluyeBase === "boolean" ? g.incluyeBase : true,
+    dejaTexto: typeof g.dejaTexto === "string" ? g.dejaTexto : null,
+    notas: typeof g.notas === "string" ? g.notas : "",
+    datafonoTotal:
+      typeof g.datafonoTotal === "string" ? g.datafonoTotal : datafonoSinVentas ? "0" : "",
+    aunNo: Array.isArray(g.aunNo) ? g.aunNo : [],
+  };
+}
+
+const horaCorta = (fecha) =>
+  new Date(fecha).toLocaleTimeString("es-CO", { hour: "2-digit", minute: "2-digit" });
 
 const Paso = ({ numero, titulo, children }) => (
   <section className="space-y-3">
@@ -20,27 +56,43 @@ const Paso = ({ numero, titulo, children }) => (
   </section>
 );
 
-// Cierre de un turno en cinco pasos: contar el efectivo, decidir cuánto queda en la caja,
-// cuadrar las transferencias (comprobantes), cuadrar el datáfono y escribir notas.
+// Cierre de un turno: gastos y devoluciones, contar el efectivo, decidir cuánto queda en la caja,
+// cuadrar las transferencias (comprobantes) y el datáfono, revisar las cancelaciones y escribir notas.
 //   turno: el turno que se cierra            ventas: el resumen de ventas de ese turno
 //   comprobantes: { cantidad, total, lista }  anotados      onComprobantes(nuevos): se anotó o quitó uno
-//   puedeAnotar: false si quien cierra no es el dueño del turno (solo ve los comprobantes)
+//   gastos: { cantidad, total, por_metodo, lista }          onGastos(nuevos): se anotó o quitó uno
+//   porEntregar: { cantidad, total, lista } devoluciones aprobadas sin entregar (se apartan en la caja)
+//   onRefrescar(): vuelve a pedir el cuadre (después de entregar una devolución)
+//   borrador: { datos, actualizado_en } avance guardado en el servidor, o null
+//   puedeAnotar: false si quien cierra no es el dueño del turno (solo ve; no anota ni guarda avance)
 //   onConfirmar({ conteo, incluye_base, deja_en_caja, notas, datafono_total })
 function FormularioCierre({
   turno,
   ventas,
   comprobantes,
   onComprobantes,
+  gastos = SIN_GASTOS,
+  onGastos,
+  porEntregar = SIN_POR_ENTREGAR,
+  onRefrescar,
+  borrador = null,
   puedeAnotar = true,
   ocupado,
   error,
   onConfirmar,
   onCancelar,
 }) {
-  const [conteo, setConteo] = useState({});
-  const [incluyeBase, setIncluyeBase] = useState(true);
-  const [dejaTexto, setDejaTexto] = useState(null); // null = todavía se usa la sugerencia
-  const [notas, setNotas] = useState("");
+  // El avance se guarda en el servidor mientras el cajero escribe: puede salir de la pantalla,
+  // atender una venta nueva y volver sin empezar de nuevo.
+  const sinTarjeta = ventas.por_metodo.TARJETA.total - (ventas.devoluciones?.por_metodo?.TARJETA?.total || 0) === 0;
+  const [inicial] = useState(() => datosIniciales(borrador?.datos, sinTarjeta));
+  const [conteo, setConteo] = useState(inicial.conteo);
+  const [incluyeBase, setIncluyeBase] = useState(inicial.incluyeBase);
+  const [dejaTexto, setDejaTexto] = useState(inicial.dejaTexto); // null = todavía se usa la sugerencia
+  const [notas, setNotas] = useState(inicial.notas);
+  const [aunNo, setAunNo] = useState(inicial.aunNo); // devoluciones que el cajero dijo "Aún no"
+  const [guardadoEn, setGuardadoEn] = useState(borrador?.actualizado_en || null);
+  const [falloGuardado, setFalloGuardado] = useState(false);
 
   // Lo devuelto a clientes en este turno baja el efectivo esperado y el total que debe marcar el datáfono
   const devuelto = (metodo) => ventas.devoluciones?.por_metodo?.[metodo]?.total || 0;
@@ -58,24 +110,87 @@ function FormularioCierre({
 
   // El total del datáfono es obligatorio. Si no hubo ventas con tarjeta ya viene en 0
   // (se puede cambiar por si el datáfono marcó algo).
-  const [datafonoTotal, setDatafonoTotal] = useState(tarjeta.total === 0 ? "0" : "");
+  const [datafonoTotal, setDatafonoTotal] = useState(inicial.datafonoTotal);
+
+  // Gastos: solo los de efectivo salen de la caja
+  const gastosEfectivo = gastos.por_metodo.EFECTIVO.total;
+  const entregadas = ventas.devoluciones?.lista || [];
+
+  // Devoluciones aprobadas sin entregar: ese dinero queda apartado en la caja
+  const vigentes = porEntregar.lista.map((s) => s.id);
+  const aunNoVigentes = aunNo.filter((id) => vigentes.includes(id));
+  const sinResponder = puedeAnotar && porEntregar.lista.some((s) => !aunNoVigentes.includes(s.id));
+  const apartado = porEntregar.total;
 
   const base = Number(turno.base_efectivo);
-  const esperado = Number(ventasEfectivo) + (incluyeBase ? base : 0);
+  const esperado = Number(ventasEfectivo) + (incluyeBase ? base : 0) - gastosEfectivo;
   const contado = totalConteo(conteo);
   const diferencia = contado - esperado;
 
-  // Sugerencia: dejar la misma base con la que se abrió (sin pasarse de lo contado)
-  const deja = dejaTexto === null ? Math.min(contado, base) : Number(dejaTexto || 0);
+  // Sugerencia: dejar la misma base con la que se abrió, más lo apartado para devoluciones
+  // (sin pasarse de lo contado)
+  const deja = dejaTexto === null ? Math.min(contado, base + apartado) : Number(dejaTexto || 0);
   const dejaDeMas = deja > contado;
+  const dejaPoco = apartado > 0 && !dejaDeMas && deja < apartado;
   const retira = contado - deja;
 
   // Sin el total del datáfono no se puede cerrar
   const falta = datafonoTotal === "";
 
+  // ---- Guardado del avance ----
+  const actual = JSON.stringify({ conteo, incluyeBase, dejaTexto, notas, datafonoTotal, aunNo });
+  const ultimoGuardado = useRef(JSON.stringify(inicial));
+  const ultimoVisto = useRef(actual);
+
+  useEffect(() => {
+    ultimoVisto.current = actual;
+    if (!puedeAnotar || ocupado || actual === ultimoGuardado.current) return undefined;
+    const espera = setTimeout(async () => {
+      try {
+        const guardado = await guardarBorrador(JSON.parse(actual));
+        ultimoGuardado.current = actual;
+        setGuardadoEn(guardado?.actualizado_en || new Date().toISOString());
+        setFalloGuardado(false);
+      } catch {
+        setFalloGuardado(true);
+      }
+    }, 800);
+    return () => clearTimeout(espera);
+  }, [actual, puedeAnotar, ocupado]);
+
+  // Si se sale de la pantalla antes de que corra la espera, lo último escrito se guarda igual
+  useEffect(
+    () => () => {
+      if (puedeAnotar && ultimoVisto.current !== ultimoGuardado.current) {
+        guardarBorrador(JSON.parse(ultimoVisto.current)).catch(() => {});
+      }
+    },
+    [puedeAnotar],
+  );
+
+  const empezarDeNuevo = async () => {
+    try {
+      await descartarBorrador();
+    } catch {
+      // si no se pudo borrar en el servidor, igual se limpia la pantalla
+    }
+    const limpio = datosIniciales(null, sinTarjeta);
+    ultimoGuardado.current = JSON.stringify(limpio);
+    setConteo(limpio.conteo);
+    setIncluyeBase(limpio.incluyeBase);
+    setDejaTexto(limpio.dejaTexto);
+    setNotas(limpio.notas);
+    setDatafonoTotal(limpio.datafonoTotal);
+    setAunNo(limpio.aunNo);
+    setGuardadoEn(null);
+  };
+
+  const alternarAunNo = (id) =>
+    setAunNo((anteriores) => (anteriores.includes(id) ? anteriores.filter((x) => x !== id) : [...anteriores, id]));
+
   const enviar = (e) => {
     e.preventDefault();
-    if (dejaDeMas || falta || abiertos > 0) return;
+    if (dejaDeMas || falta || abiertos > 0 || sinResponder) return;
     onConfirmar({
       conteo: conteoParaEnviar(conteo),
       incluye_base: incluyeBase,
@@ -94,6 +209,33 @@ function FormularioCierre({
     <form onSubmit={enviar} onKeyDown={sinEnter} className="space-y-6">
       {/* La clave hace que, si el servidor rechaza el cierre, la lista se consulte otra vez */}
       <PedidosAbiertosCierre key={error || "ok"} onCantidad={setAbiertos} />
+
+      {puedeAnotar && (
+        <p className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-100 px-3 py-2 text-xs text-slate-600">
+          <span>
+            {falloGuardado ? (
+              <span className="font-semibold text-red-600">No se pudo guardar tu avance; revisa la conexión.</span>
+            ) : guardadoEn ? (
+              <>
+                Avance guardado a las <span className="font-semibold">{horaCorta(guardadoEn)}</span> — puedes salir y seguir
+                después: lo que lleves contado se conserva hasta que cierres el turno.
+              </>
+            ) : (
+              "Lo que vayas contando se guarda solo. Puedes salir y seguir después."
+            )}
+          </span>
+          {guardadoEn && (
+            <button
+              type="button"
+              onClick={empezarDeNuevo}
+              disabled={ocupado}
+              className="cursor-pointer font-semibold text-slate-600 underline hover:text-slate-900 disabled:opacity-50"
+            >
+              Empezar de nuevo
+            </button>
+          )}
+        </p>
+      )}
 
       {(devueltoEfectivo > 0 || devuelto("TARJETA") > 0 || pendientes > 0) && (
         <p className="rounded-xl border border-sky-200 bg-sky-50 p-3 text-sm text-sky-900">
@@ -117,7 +259,63 @@ function FormularioCierre({
         </p>
       )}
 
-      <Paso numero={1} titulo="Cuenta el efectivo de la caja">
+      <Paso numero={1} titulo="Gastos y devoluciones del turno">
+        <div className="space-y-2">
+          <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Gastos</p>
+          <GastosTurno
+            gastos={gastos}
+            onCambio={(nuevos) => onGastos?.(nuevos)}
+            puedeAnotar={puedeAnotar}
+            deshabilitado={ocupado}
+          />
+        </div>
+
+        {entregadas.length > 0 && (
+          <div className="space-y-2">
+            <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+              Devoluciones entregadas en este turno (salen como gasto)
+            </p>
+            <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white text-sm">
+              {entregadas.map((d) => (
+                <li key={d.id} className="flex items-center justify-between gap-3 px-3 py-2">
+                  <span className="min-w-0">
+                    <span className="block truncate font-medium text-slate-800">
+                      {d.factura_codigo}: {d.motivo}
+                    </span>
+                    <span className="block text-xs text-slate-400">
+                      {nombreDeMetodo(d.metodo_devolucion)} · {fechaHoraCorta(d.devuelto_en)}
+                    </span>
+                  </span>
+                  <span className="font-bold tabular-nums text-slate-900">{formatoPesos(d.valor)}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        <div className="space-y-2">
+          <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Devoluciones por entregar</p>
+          <PorEntregarCierre
+            lista={porEntregar.lista}
+            aunNo={aunNoVigentes}
+            onAunNo={alternarAunNo}
+            onEntregada={() => onRefrescar?.()}
+            puedeResponder={puedeAnotar}
+            deshabilitado={ocupado}
+          />
+        </div>
+
+        {gastosEfectivo + devueltoEfectivo > 0 && (
+          <p className="rounded-xl bg-slate-50 p-3 text-sm text-slate-600">
+            Del efectivo de la caja salieron{" "}
+            <span className="font-bold text-slate-900">{formatoPesos(gastosEfectivo + devueltoEfectivo)}</span> en este turno
+            ({formatoPesos(gastosEfectivo)} en gastos y {formatoPesos(devueltoEfectivo)} en devoluciones): ya están descontados de lo
+            esperado.
+          </p>
+        )}
+      </Paso>
+
+      <Paso numero={2} titulo="Cuenta el efectivo de la caja">
         <PanelDenominaciones conteo={conteo} onChange={setConteo} deshabilitado={ocupado} />
 
         <label className="flex cursor-pointer items-start gap-2 text-sm text-slate-600">
@@ -140,7 +338,8 @@ function FormularioCierre({
           <p className="flex justify-between text-sm">
             <span className="text-slate-500">
               Esperado ({incluyeBase ? "base + " : ""}efectivo vendido {formatoPesos(ventasEfectivo)}
-              {devueltoEfectivo > 0 ? ", ya sin lo devuelto" : ""})
+              {devueltoEfectivo > 0 ? ", ya sin lo devuelto" : ""}
+              {gastosEfectivo > 0 ? `${devueltoEfectivo > 0 ? " y" : ", ya sin"} los gastos` : ""})
             </span>
             <span className="font-bold tabular-nums text-slate-900">{formatoPesos(esperado)}</span>
           </p>
@@ -155,7 +354,7 @@ function FormularioCierre({
         </div>
       </Paso>
 
-      <Paso numero={2} titulo="¿Cuánto dinero dejas en la caja?">
+      <Paso numero={3} titulo="¿Cuánto dinero dejas en la caja?">
         <div className="flex flex-wrap items-center gap-3">
           <input
             type="text"
@@ -181,12 +380,23 @@ function FormularioCierre({
             )}
           </p>
         </div>
+        {apartado > 0 && (
+          <p
+            className={`rounded-lg p-2 text-sm ${
+              dejaPoco ? "bg-amber-50 font-semibold text-amber-800" : "bg-sky-50 text-sky-900"
+            }`}
+          >
+            De lo que dejas, <span className="font-bold">{formatoPesos(apartado)}</span> quedan apartados para devoluciones por
+            entregar (no es dinero de la base).
+            {dejaPoco && " Estás dejando menos de lo apartado: el siguiente turno no podrá entregarlas completas."}
+          </p>
+        )}
         <p className="text-xs text-slate-400">
           Este valor queda guardado: al abrir el siguiente turno se compara contra lo que cuenten.
         </p>
       </Paso>
 
-      <Paso numero={3} titulo="Transferencias: anota los comprobantes">
+      <Paso numero={4} titulo="Transferencias: anota los comprobantes">
         <ComprobantesTransferencia
           comprobantes={comprobantes}
           cobradas={transferencias}
@@ -197,7 +407,7 @@ function FormularioCierre({
         />
       </Paso>
 
-      <Paso numero={4} titulo="Datáfono (obligatorio)">
+      <Paso numero={5} titulo="Datáfono (obligatorio)">
         <DatafonoCierre
           total={datafonoTotal}
           onChange={setDatafonoTotal}
@@ -207,7 +417,11 @@ function FormularioCierre({
         />
       </Paso>
 
-      <Paso numero={5} titulo="Notas (opcional)">
+      <Paso numero={6} titulo="Cancelaciones y devoluciones del turno (para revisar)">
+        <CancelacionesTurno turnoId={turno.id} devoluciones={ventas.devoluciones} pendientes={pendientes} />
+      </Paso>
+
+      <Paso numero={7} titulo="Notas (opcional)">
         <textarea
           value={notas}
           onChange={(e) => setNotas(e.target.value)}
@@ -231,9 +445,15 @@ function FormularioCierre({
         </p>
       )}
 
+      {sinResponder && (
+        <p className="text-right text-sm font-semibold text-amber-600">
+          Dime si ya entregaste cada devolución por entregar (paso 1).
+        </p>
+      )}
+
       {falta && (
         <p className="text-right text-sm font-semibold text-amber-600">
-          Para cerrar escribe el total que dice el datáfono (paso 4).
+          Para cerrar escribe el total que dice el datáfono (paso 5).
         </p>
       )}
 
@@ -248,7 +468,7 @@ function FormularioCierre({
         </button>
         <button
           type="submit"
-          disabled={ocupado || dejaDeMas || falta || abiertos > 0}
+          disabled={ocupado || dejaDeMas || falta || abiertos > 0 || sinResponder}
           className="flex cursor-pointer items-center gap-2 rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-60"
         >
           {ocupado && <Loader2 className="h-4 w-4 animate-spin" />}

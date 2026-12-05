@@ -12,6 +12,7 @@ import Ordenes from "./components/Ordenes";
 import PasarelaPago from "./components/PasarelaPago";
 import Entregas from "./components/Entregas";
 import Turno from "./components/Turno";
+import Gastos from "./components/Gastos";
 import IndicadorTurno from "./components/IndicadorTurno";
 import Admin from "./components/admin/Admin";
 import MenuLateral from "./components/MenuLateral";
@@ -115,6 +116,7 @@ function App() {
               <Route path="/pago" element={<PasarelaPago />} />
               <Route path="/entregas" element={<Entregas />} />
               <Route path="/turno" element={<Turno />} />
+              <Route path="/gastos" element={<Gastos />} />
               {esAdmin && <Route path="/admin/*" element={<Admin />} />}
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>

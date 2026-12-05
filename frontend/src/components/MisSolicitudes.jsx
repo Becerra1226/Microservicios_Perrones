@@ -1,90 +1,14 @@
 import { useState } from "react";
-import { Loader2, HandCoins } from "lucide-react";
-import Modal from "./admin/Modal";
-import { confirmarDevolucion } from "../API/facturacionApi";
-import { METODOS_PAGO, nombreDeMetodo } from "../utils/metodosPago";
+import { HandCoins } from "lucide-react";
+import ModalDevolver from "./ModalDevolver";
+import { nombreDeMetodo } from "../utils/metodosPago";
 import { TIPOS_SOLICITUD, ESTADOS_SOLICITUD, fechaHoraCorta } from "../utils/solicitudes";
-import { formatoPesos, mensajeDe } from "../utils/formato";
-
-// Ventana para confirmar que el cajero ya le dio el dinero al cliente.
-// Si fue en efectivo, sale de la caja de este turno y baja el efectivo esperado.
-function ModalDevolver({ solicitud, onHecho, onCerrar }) {
-  const [metodo, setMetodo] = useState("EFECTIVO");
-  const [ocupado, setOcupado] = useState(false);
-  const [error, setError] = useState("");
-
-  const confirmar = async () => {
-    setOcupado(true);
-    setError("");
-    try {
-      await confirmarDevolucion(solicitud.id, metodo);
-      onHecho(`Devolución de ${formatoPesos(solicitud.valor_devolver)} registrada en tu turno.`);
-      onCerrar();
-    } catch (err) {
-      setError(mensajeDe(err));
-      setOcupado(false);
-    }
-  };
-
-  return (
-    <Modal titulo="Confirmar devolución" ocupado={ocupado} onCerrar={onCerrar} ancho="max-w-md">
-      <div className="space-y-4">
-        <p className="text-sm text-slate-600">
-          Devolviste <b className="text-slate-900">{formatoPesos(solicitud.valor_devolver)}</b> al cliente de la venta{" "}
-          {solicitud.factura_codigo}. ¿Cómo se lo devolviste?
-        </p>
-        <div className="grid grid-cols-3 gap-2">
-          {METODOS_PAGO.map((m) => (
-            <button
-              key={m.clave}
-              type="button"
-              onClick={() => setMetodo(m.clave)}
-              disabled={ocupado}
-              aria-pressed={metodo === m.clave}
-              className={`cursor-pointer rounded-lg border px-2 py-2.5 text-sm font-semibold ${
-                metodo === m.clave ? "border-slate-900 bg-slate-900 text-white" : "border-slate-300 text-slate-700 hover:bg-slate-50"
-              }`}
-            >
-              {m.nombre}
-            </button>
-          ))}
-        </div>
-        <p className="text-xs text-slate-400">
-          {metodo === "EFECTIVO"
-            ? "El efectivo que debe haber en tu caja baja por este valor."
-            : metodo === "TARJETA"
-              ? "Lo que debe marcar el datáfono baja por este valor."
-              : "Queda anotado en tu turno; la caja no cambia."}
-        </p>
-        {error && (
-          <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div>
-        )}
-        <div className="flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={onCerrar}
-            disabled={ocupado}
-            className="cursor-pointer rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
-          >
-            Volver
-          </button>
-          <button
-            type="button"
-            onClick={confirmar}
-            disabled={ocupado}
-            className="flex cursor-pointer items-center gap-2 rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
-          >
-            {ocupado && <Loader2 className="h-4 w-4 animate-spin" />}
-            Ya devolví el dinero
-          </button>
-        </div>
-      </div>
-    </Modal>
-  );
-}
+import { formatoPesos } from "../utils/formato";
 
 // Las solicitudes que pidió el cajero (anulaciones, cambios y devoluciones): en qué van, lo que
-// respondió el administrador y, si hay dinero por devolver, el botón para confirmarlo.
+// respondió el administrador y, si hay dinero por devolver, el botón para confirmarlo. También salen
+// las devoluciones por entregar que pidió otro cajero (marcadas con `deOtro`): el dinero está apartado
+// en la caja y la entrega quien tenga turno abierto.
 //   solicitudes: lista del servicio de facturación      puedeDevolver: hay turno abierto
 //   onCambio(mensaje): se confirmó una devolución (la pantalla recarga)
 function MisSolicitudes({ solicitudes, puedeDevolver, onCambio }) {
@@ -107,7 +31,7 @@ function MisSolicitudes({ solicitudes, puedeDevolver, onCambio }) {
       {porDevolver.length > 0 && (
         <p className="flex items-center gap-2 rounded-xl border border-sky-200 bg-sky-50 p-3 text-sm text-sky-900">
           <HandCoins className="h-5 w-5 shrink-0" />
-          Tienes {porDevolver.length} {porDevolver.length === 1 ? "devolución aprobada" : "devoluciones aprobadas"} por entregar
+          Hay {porDevolver.length} {porDevolver.length === 1 ? "devolución aprobada" : "devoluciones aprobadas"} por entregar
           al cliente ({formatoPesos(porDevolver.reduce((s, x) => s + x.valor_devolver, 0))}). Cuando le des el dinero,
           confírmalo aquí.
         </p>
@@ -132,6 +56,9 @@ function MisSolicitudes({ solicitudes, puedeDevolver, onCambio }) {
                   <td className="px-4 py-3 font-semibold">
                     {s.factura_codigo}
                     <span className="block text-xs font-normal text-slate-400">{fechaHoraCorta(s.creada_en)}</span>
+                    {s.deOtro && (
+                      <span className="block text-xs font-normal text-slate-500">Pedida por {s.solicitado_por_nombre}</span>
+                    )}
                   </td>
                   <td className="px-4 py-3">
                     <span className="font-medium text-slate-800">{TIPOS_SOLICITUD[s.tipo]}</span>

@@ -1,7 +1,8 @@
 import { useState, useEffect, useCallback } from "react";
-import { Loader2, Banknote, CreditCard, Smartphone, RefreshCw, Wallet } from "lucide-react";
+import { Link } from "react-router-dom";
+import { Loader2, Banknote, CreditCard, Smartphone, RefreshCw, Wallet, Receipt, Save } from "lucide-react";
 import { obtenerTurnoActual, obtenerCuadre, obtenerMisTurnos } from "../API/turnosApi";
-import { obtenerMisVentas, listarSolicitudes } from "../API/facturacionApi";
+import { obtenerMisVentas, listarSolicitudes, obtenerPorEntregar } from "../API/facturacionApi";
 import { formatoPesos, mensajeDe } from "../utils/formato";
 import { useTurno } from "../context/TurnoContext";
 import DetalleTurnoCerrado from "./DetalleTurnoCerrado";
@@ -9,6 +10,9 @@ import ResumenDeVentas from "./ResumenDeVentas";
 import MisSolicitudes from "./MisSolicitudes";
 import DiferenciaCaja from "./DiferenciaCaja";
 import Modal from "./admin/Modal";
+
+const horaCorta = (fecha) =>
+  new Date(fecha).toLocaleTimeString("es-CO", { hour: "2-digit", minute: "2-digit" });
 
 const fechaCorta = (fecha) =>
   new Date(fecha).toLocaleString("es-CO", {
@@ -36,12 +40,18 @@ function Turno() {
   const cargar = useCallback(async () => {
     try {
       const turno = await obtenerTurnoActual();
-      const [cuadre, hoy, historial, solicitudes] = await Promise.all([
+      const [cuadre, hoy, historial, propias, porEntregar] = await Promise.all([
         turno ? obtenerCuadre() : null,
         obtenerMisVentas(),
         obtenerMisTurnos(),
         listarSolicitudes(),
+        obtenerPorEntregar(),
       ]);
+      // Las devoluciones por entregar que pidió otro cajero también se muestran: el dinero está
+      // apartado en la caja y las entrega quien tenga turno abierto
+      const ids = new Set(propias.map((s) => s.id));
+      const deOtros = porEntregar.lista.filter((s) => !ids.has(s.id)).map((s) => ({ ...s, deOtro: true }));
+      const solicitudes = [...propias, ...deOtros];
       setEstado({ cargando: false, error: "", turno, cuadre, hoy, historial, solicitudes });
     } catch (err) {
       setEstado((anterior) => ({ ...anterior, cargando: false, error: mensajeDe(err) }));
@@ -138,6 +148,21 @@ function Turno() {
             </button>
           </div>
 
+          {turno.borrador_guardado_en && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-sky-200 bg-sky-50 px-5 py-3">
+              <p className="flex items-center gap-2 text-sm text-sky-900">
+                <Save className="h-4 w-4 shrink-0" />
+                Tienes un cierre empezado (guardado a las {horaCorta(turno.borrador_guardado_en)}); lo que contaste se conserva.
+              </p>
+              <button
+                onClick={abrirDialogoCerrar}
+                className="cursor-pointer rounded-lg bg-sky-700 px-4 py-2 text-sm font-bold text-white hover:bg-sky-800"
+              >
+                Continuar el cierre
+              </button>
+            </div>
+          )}
+
           <div className="grid gap-3 md:grid-cols-3">
             <div className="rounded-xl border border-slate-200 bg-white p-4">
               <p className="flex items-center gap-2 text-sm text-slate-500">
@@ -150,6 +175,9 @@ function Turno() {
                 Base {formatoPesos(turno.base_efectivo)} + vendido en efectivo{" "}
                 {formatoPesos(porMetodo.EFECTIVO.total)}
                 {devueltoEn("EFECTIVO") > 0 && <> − devuelto {formatoPesos(devueltoEn("EFECTIVO"))}</>}
+                {cuadre.gastos.por_metodo.EFECTIVO.total > 0 && (
+                  <> − gastos {formatoPesos(cuadre.gastos.por_metodo.EFECTIVO.total)}</>
+                )}
               </p>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-4">
@@ -181,6 +209,24 @@ function Turno() {
             </div>
           </div>
         </>
+      )}
+
+      {turno && cuadre && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm">
+          <p className="flex items-center gap-2 text-slate-600">
+            <Receipt className="h-4 w-4" />
+            Gastos de este turno:{" "}
+            <span className="font-bold text-slate-900">{formatoPesos(cuadre.gastos.total)}</span> ({cuadre.gastos.cantidad})
+            {cuadre.por_entregar.cantidad > 0 && (
+              <span className="text-sky-800">
+                · {formatoPesos(cuadre.por_entregar.total)} apartados en la caja para devoluciones por entregar
+              </span>
+            )}
+          </p>
+          <Link to="/gastos" className="font-semibold text-slate-700 underline hover:text-slate-900">
+            Anotar un gasto
+          </Link>
+        </div>
       )}
 
       {(turno || hoy) && (

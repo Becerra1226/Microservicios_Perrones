@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
-import { Menu, X, LogOut, Wallet, LockOpen, Lock } from "lucide-react";
+import { Menu, X, LogOut, Wallet, LockOpen, Lock, Receipt } from "lucide-react";
 import ItemMenu from "./ItemMenu";
-import { listarSolicitudes } from "../API/facturacionApi";
+import { listarSolicitudes, obtenerPorEntregar } from "../API/facturacionApi";
 import { SECCIONES_ADMIN } from "./admin/secciones";
 import { useTurno } from "../context/TurnoContext";
 
@@ -11,16 +11,19 @@ function MenuLateral({ usuario, esAdmin, onLogout }) {
   const [abierto, setAbierto] = useState(false);
   const { turno, abrirDialogoAbrir, abrirDialogoCerrar } = useTurno();
   // Avisos: el ADMIN ve cuántas solicitudes esperan su respuesta; el cajero, cuántas devoluciones
-  // aprobadas le faltan por entregar al cliente
+  // aprobadas faltan por entregar al cliente (de cualquier turno: el dinero está apartado en la caja)
   const [avisos, setAvisos] = useState({ pendientes: 0, porDevolver: 0 });
 
   useEffect(() => {
     let activo = true;
     const consultar = async () => {
       try {
-        const filas = await listarSolicitudes(esAdmin ? { estado: "PENDIENTE" } : { por_devolver: 1 });
-        if (activo) {
-          setAvisos({ pendientes: esAdmin ? filas.length : 0, porDevolver: esAdmin ? 0 : filas.length });
+        if (esAdmin) {
+          const filas = await listarSolicitudes({ estado: "PENDIENTE" });
+          if (activo) setAvisos({ pendientes: filas.length, porDevolver: 0 });
+        } else {
+          const { cantidad } = await obtenerPorEntregar();
+          if (activo) setAvisos({ pendientes: 0, porDevolver: cantidad });
         }
       } catch {
         // sin conexión: simplemente no se muestra el aviso
@@ -104,6 +107,13 @@ function MenuLateral({ usuario, esAdmin, onLogout }) {
                     onClick={luego(abrirDialogoAbrir)}
                   />
                 )}
+                <ItemMenu
+                  icono={Receipt}
+                  titulo="Gastos del turno"
+                  detalle="Anotar lo que sale de la caja"
+                  to="/gastos"
+                  onClick={cerrarMenu}
+                />
                 <ItemMenu
                   icono={Wallet}
                   titulo="Mi turno y ventas"

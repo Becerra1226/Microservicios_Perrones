@@ -46,6 +46,9 @@ function ResumenCierre({ turno, destacarFondo = false }) {
     Number(turno.devoluciones_tarjeta || 0) +
     Number(turno.devoluciones_transferencia || 0);
   const pendientes = Number(turno.solicitudes_pendientes || 0);
+  const gastosTotal =
+    Number(turno.gastos_efectivo || 0) + Number(turno.gastos_tarjeta || 0) + Number(turno.gastos_transferencia || 0);
+  const apartadas = Number(turno.devoluciones_apartadas || 0);
   // Lo que debió marcar el datáfono: ventas con tarjeta menos lo devuelto por tarjeta
   const tarjetaNeta = Number(turno.ventas_tarjeta || 0) - Number(turno.devoluciones_tarjeta || 0);
 
@@ -104,7 +107,11 @@ function ResumenCierre({ turno, destacarFondo = false }) {
 
       <Bloque titulo="Efectivo">
         <Fila
-          titulo={turno.incluye_base ? "Esperado (base + efectivo)" : "Esperado (solo efectivo vendido)"}
+          titulo={
+            (turno.incluye_base ? "Esperado (base + efectivo" : "Esperado (solo efectivo vendido") +
+            (Number(turno.gastos_efectivo) > 0 ? ", sin los gastos" : "") +
+            ")"
+          }
           valor={formatoPesos(turno.efectivo_esperado || 0)}
         />
         <Fila titulo="Contado" valor={formatoPesos(turno.efectivo_contado || 0)} />
@@ -116,9 +123,32 @@ function ResumenCierre({ turno, destacarFondo = false }) {
           <div className="border-t border-slate-100 pt-2">
             <Fila titulo="Dejó en la caja" valor={formatoPesos(turno.efectivo_deja)} fuerte />
             <Fila titulo="Retiró" valor={formatoPesos(turno.efectivo_retirado || 0)} />
+            {apartadas > 0 && (
+              <p className="text-xs text-sky-800">
+                De lo que dejó, {formatoPesos(apartadas)} quedaron apartados para {turno.devoluciones_apartadas_cantidad}{" "}
+                {Number(turno.devoluciones_apartadas_cantidad) === 1 ? "devolución" : "devoluciones"} por entregar
+                (no es base).
+              </p>
+            )}
           </div>
         )}
       </Bloque>
+
+      {gastosTotal > 0 && (
+        <Bloque titulo="Gastos del turno">
+          <Fila titulo="En efectivo (salió de la caja)" valor={formatoPesos(turno.gastos_efectivo || 0)} />
+          <Fila titulo="Con tarjeta" valor={formatoPesos(turno.gastos_tarjeta || 0)} />
+          <Fila titulo="Por transferencia" valor={formatoPesos(turno.gastos_transferencia || 0)} />
+          <div className="border-t border-slate-100 pt-1.5">
+            <Fila
+              titulo={`Total gastado (${turno.gastos_cantidad || 0})`}
+              valor={formatoPesos(gastosTotal)}
+              fuerte
+            />
+          </div>
+          <p className="text-xs text-slate-400">Solo los gastos en efectivo bajan lo que debía haber en la caja.</p>
+        </Bloque>
+      )}
 
       {(devolucionesTotal > 0 || pendientes > 0) && (
         <Bloque titulo="Devoluciones a clientes">

@@ -78,6 +78,17 @@ export const listarSolicitudes = async (filtros = {}) => {
   }
 };
 
+// Devoluciones aprobadas que todavía no se entregan al cliente (de cualquier turno), con su total:
+// ese dinero queda apartado en la caja. Lo ven todos. Devuelve { cantidad, total, lista }
+export const obtenerPorEntregar = async () => {
+  try {
+    const response = await apiFacturacion.get("/solicitudes/por-entregar");
+    return response.data;
+  } catch (error) {
+    throw errorDeApi(error, "No se pudieron consultar las devoluciones por entregar");
+  }
+};
+
 // Solo ADMIN. cuerpo: { valor_devolver?, nota? }
 export const aprobarSolicitud = async (id, cuerpo = {}) => {
   try {

@@ -71,17 +71,25 @@ Requisitos: **Docker** y **Docker Compose**.
    node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
    ```
 
-   El `.env` está ignorado por git. `JWT_EXPIRES_IN` (por defecto `12h`) es la duración de la sesión. **`INTERNAL_KEY`** es una clave que solo conocen `facturacion` y `ordenes` (ver [más abajo](#seguridad-entre-servicios)); sin ella `docker compose` no arranca. Si ya tenías un `.env`, agrégale la línea `INTERNAL_KEY=...` antes de reconstruir.
+   El `.env` está ignorado por git. `JWT_EXPIRES_IN` (por defecto `12h`) es el **tope de una sesión**: cada token dura solo 15 minutos (`TOKEN_DURACION`) y se renueva solo mientras la app está abierta, pero a las 12 horas hay que volver a iniciar sesión ([ver sesión y bloqueo de login](#sesión-y-bloqueo-de-login)). **`INTERNAL_KEY`** es una clave que solo conocen `facturacion` y `ordenes` (ver [más abajo](#seguridad-entre-servicios)); sin ella `docker compose` no arranca. Si ya tenías un `.env`, agrégale la línea `INTERNAL_KEY=...` antes de reconstruir.
 
-2. Si quieres cambiar las URLs que usa el navegador, copia `frontend/.env.example` a `frontend/.env` (por defecto apuntan a `localhost` y los puertos de la tabla de arriba).
+2. (Opcional) **Aviso por correo cuando se bloquea una cuenta.** Sin esto el bloqueo funciona igual, pero nadie recibe el aviso (queda en el log de `usuarios`). Para activarlo:
 
-3. Levanta todo:
+   ```bash
+   cd usuarios && npm install nodemailer && cd ..
+   ```
+
+   y completa en el `.env` `ALERTA_CORREO` (a dónde llega el aviso; varios separados por coma), `SMTP_HOST`, `SMTP_USER` y `SMTP_PASS`. Con Gmail: `SMTP_HOST=smtp.gmail.com` y en `SMTP_PASS` una **contraseña de aplicación** (se crea en la cuenta de Google con la verificación en dos pasos activada), no la contraseña normal. Más variables en `.env.example`.
+
+3. Si quieres cambiar las URLs que usa el navegador, copia `frontend/.env.example` a `frontend/.env` (por defecto apuntan a `localhost` y los puertos de la tabla de arriba).
+
+4. Levanta todo:
 
    ```bash
    docker compose up -d --build
    ```
 
-4. Abre <http://localhost:5173> e inicia sesión.
+5. Abre <http://localhost:5173> e inicia sesión.
 
 **Usuario inicial (solo para desarrollo):** `admin@perrones.local`. Su contraseña de prueba está en el comentario de `databases/4_usuarios.sql`. **Cámbiala antes de usar el sistema en serio.** Con ese usuario puedes crear los cajeros desde Administración → Usuarios. Las contraseñas deben tener mínimo 8 caracteres, una mayúscula, una minúscula, un número y un carácter especial.
 
@@ -233,7 +241,7 @@ Todas las rutas (menos el inicio de sesión) exigen un token válido. Hay dos ro
 | Ver sus propias ventas (turno, día y turnos pasados) | Sí | Sí |
 | Ver facturas de otros cajeros | No | Sí |
 | Crear, editar o borrar productos | No | Sí |
-| Gestionar usuarios | No | Sí |
+| Gestionar usuarios y desbloquear cuentas bloqueadas | No | Sí |
 | Cambiar la cantidad de mesas | No | Sí |
 | Resumen de ventas general por fechas | No | Sí |
 | Historial de turnos de todos y cerrar el turno de otro | No | Sí |
@@ -248,6 +256,14 @@ Que un botón no aparezca en la pantalla no basta: cualquiera con una sesión pu
 * Para cambiar la clave: edita `INTERNAL_KEY` en el `.env` y reconstruye `ordenes` y `facturacion` (`docker compose up -d --build ordenes facturacion`). Usa una distinta de `JWT_SECRET`.
 
 Un administrador no puede borrarse a sí mismo ni quitarse el rol de ADMIN (así siempre queda al menos uno).
+
+### Sesión y bloqueo de login
+
+* **Bloqueo por intentos fallidos:** a los **5 intentos fallidos** seguidos con un mismo correo la cuenta se bloquea **30 minutos** (`LOGIN_MAX_INTENTOS`, `LOGIN_BLOQUEO_MINUTOS`). Mientras dura el bloqueo ni la clave correcta entra: el servidor responde `429` con el tiempo que falta. Un correo que no existe se bloquea igual y con los mismos mensajes, así nadie puede averiguar qué correos están registrados. Al entrar bien, el contador vuelve a cero.
+* **Aviso:** al bloquearse una cuenta se manda **un correo** a `ALERTA_CORREO` (correo intentado, si es un usuario real, intentos, hasta qué hora y desde qué IP). Si hay muchos bloqueos seguidos se manda un correo cada 5 minutos como máximo (`ALERTA_SEGUNDOS_ENTRE_AVISOS`) y el siguiente cuenta los que se omitieron. Siempre queda además una línea `[SEGURIDAD]` en el log de `usuarios`.
+* **Desbloquear:** el ADMIN lo hace desde Administración → Usuarios (el usuario aparece con "Bloqueado · N min" y un botón con candado abierto). Cambiarle la contraseña también quita el bloqueo.
+* **Sesión corta que se renueva sola:** el token dura 15 minutos y la pantalla pide uno nuevo cuando faltan 5, mientras se usa (también al volver a la pestaña). En cada renovación el servidor vuelve a leer el usuario, así que un usuario eliminado o con otro rol queda fuera o cambia de rol en minutos. Una sesión dura como máximo 12 horas (`JWT_EXPIRES_IN`). Si el equipo estuvo dormido o sin conexión más de 15 minutos, hay que iniciar sesión otra vez.
+* **Cerrar sesión de verdad:** cada inicio de sesión queda registrado en la tabla `usuarios.sesiones`; cerrar sesión la revoca y ese token deja de renovar. Cambiar la contraseña de un usuario cierra sus otras sesiones (la de quien hace el cambio sigue). Por eso los tokens anteriores a esta versión ya no sirven: todos inician sesión una vez más después de actualizar.
 
 ---
 
@@ -308,7 +324,10 @@ Todas las peticiones llevan `Authorization: Bearer <token>` (el token lo entrega
 
 | Método y ruta | Quién | Descripción |
 |---|---|---|
-| `POST /usuarios/login` | Público | Body `{correo, password}`. Devuelve los datos del usuario y su `token`. |
+| `POST /usuarios/login` | Público | Body `{correo, password}`. Devuelve los datos del usuario y su `token` (15 minutos). Tras 5 fallos seguidos responde `429` (cabecera `Retry-After`) durante 30 minutos. |
+| `POST /usuarios/renovar` | Con sesión | Devuelve un `token` nuevo (y `nombre`, `correo`, `rol` actuales). `401` si la sesión se cerró, venció (12 h) o el usuario ya no existe. |
+| `POST /usuarios/logout` | Con sesión | Revoca la sesión del token. |
+| `POST /usuarios/:id/desbloquear` | ADMIN | Quita el bloqueo por intentos fallidos. |
 | `GET /usuarios`, `GET /usuarios/:id` | ADMIN | Consultar usuarios. |
 | `POST /usuarios` | ADMIN | Crear usuario (`nombre, apellido, correo, telefono, password, rol`). |
 | `PATCH /usuarios/:id` | ADMIN | Editar (solo los campos enviados). |
@@ -411,6 +430,7 @@ Si ya tienes datos, aplica solo las migraciones que falten, en orden, de `databa
 | 008 | Tabla `ordenes.cancelaciones` (motivo de cada cancelación). Se puede repetir sin problema. |
 | 009 | Gastos del turno (tabla `turnos.gastos`), foto de gastos y devoluciones apartadas en `turnos`, y `borrador_cierre` (cierre guardado). Se puede repetir sin problema. |
 | 010 | Cambio de producto en una venta pagada: tablas `facturacion.cambios` y `ordenes.cambios_producto`. Se puede repetir sin problema. **Aplícala antes de reconstruir** `ordenes` y `facturacion`: `GET /ordenes/:id` ya lee esa tabla. |
+| 011 | Sesiones y bloqueo de login: tablas `usuarios.sesiones` e `usuarios.intentos_login`. Se puede repetir sin problema. **Aplícala antes de reconstruir** `usuarios`: sin esas tablas nadie puede iniciar sesión. |
 
 Cómo aplicar una migración en la base que está corriendo en Docker:
 
@@ -427,7 +447,7 @@ Si una migración ya estaba aplicada, mostrará un error "Duplicate column": es 
 
 En la carpeta `scripts/` (Windows PowerShell):
 
-* **`verificar_flujo.ps1`**: prueba de punta a punta contra el sistema real en Docker (seguridad, órdenes, facturación, reintentos y peticiones simultáneas, mesas, panel de administración, turnos y coherencia de todos los datos). Pide la contraseña del admin y crea sus propios datos de prueba (incluido un producto temporal que luego borra). Con `-Limpiar` borra al final los datos de prueba que creó. **Nunca toca los productos reales.** Para probar las rutas internas de ordenes (y el candado del total) necesita la `INTERNAL_KEY`: la lee del `.env` de la carpeta del proyecto o se la das con `-ClaveInterna`; sin ella omite esa prueba y avisa. Si hay pedidos abiertos que no son de la prueba, se detiene y avisa (con ellos abiertos no se podría cerrar ningún turno de prueba); con **`-ResolverPedidosAbiertos`** los deja en orden (entrega los pagados y cancela los no pagados con un motivo de prueba), así que úsalo solo si son de pruebas.
+* **`verificar_flujo.ps1`**: prueba de punta a punta contra el sistema real en Docker (seguridad, sesiones y bloqueo de login, órdenes, facturación, reintentos y peticiones simultáneas, mesas, panel de administración, turnos y coherencia de todos los datos). Pide la contraseña del admin y crea sus propios datos de prueba (incluido un producto temporal que luego borra). Con `-Limpiar` borra al final los datos de prueba que creó. **Nunca toca los productos reales.** Para probar las rutas internas de ordenes (y el candado del total) necesita la `INTERNAL_KEY`: la lee del `.env` de la carpeta del proyecto o se la das con `-ClaveInterna`; sin ella omite esa prueba y avisa. Si hay pedidos abiertos que no son de la prueba, se detiene y avisa (con ellos abiertos no se podría cerrar ningún turno de prueba); con **`-ResolverPedidosAbiertos`** los deja en orden (entrega los pagados y cancela los no pagados con un motivo de prueba), así que úsalo solo si son de pruebas.
 
   ```powershell
   powershell -ExecutionPolicy Bypass -File .\scripts\verificar_flujo.ps1 -Limpiar
@@ -502,8 +522,9 @@ Notas para quien programe:
 
 ## Limitaciones conocidas y pendientes
 
-* El token se guarda en `localStorage` del navegador y al cerrar sesión no se invalida en el servidor (vence solo).
-* No hay protección contra intentos repetidos de contraseña en el inicio de sesión.
+* El token se guarda en `localStorage` del navegador (no en una cookie `httpOnly`): si alguien lograra inyectar código en la página, podría leerlo. Por eso dura solo 15 minutos y cerrar sesión lo revoca en el servidor.
+* El bloqueo de login es por correo, no por dirección IP: quien conozca un correo real puede bloquear esa cuenta 30 minutos escribiendo claves malas (el ADMIN la desbloquea). A cambio, un atacante no puede probar claves sin límite. El aviso por correo necesita `nodemailer` instalado en `usuarios` (ver Puesta en marcha); sin él el bloqueo funciona pero solo queda en el log.
+* Un cambio de rol o la eliminación de un usuario se nota al renovar la sesión (hasta 15 minutos después), no al instante.
 * Los productos devueltos no vuelven a ningún inventario (no hay inventario todavía) y una devolución parcial no cambia el pedido de cocina (el cambio de producto sí lo corrige).
 * Una venta solo admite una solicitud pendiente a la vez, y mientras la tenga no se puede cambiar un producto.
 * Un cambio de producto que reabre un pedido ya entregado falla si otra orden ya ocupó la mesa (el mensaje lo explica).

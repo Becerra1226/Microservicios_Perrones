@@ -14,6 +14,10 @@
                    al empezar: los pagados se marcan ENTREGADOS y los no pagados se CANCELAN con el motivo
                    "Prueba automatica (verificar_flujo)" (modifica esos pedidos; solo usalo si son de pruebas)
 
+  La seccion de sesiones y bloqueo de login crea un CAJERO de prueba, lo bloquea a proposito con claves malas,
+  lo desbloquea, prueba renovar/cerrar sesion y lo borra (si tienes el aviso por correo configurado, llega
+  UN correo de bloqueo de esa cuenta de prueba).
+
   La seccion de mesas usa UNA mesa libre del tablero (si no hay ninguna libre se omite).
   La seccion del panel de administracion crea y borra al final un producto y un usuario
   CAJERO de prueba, y sube y baja la cantidad de mesas (queda como estaba).
@@ -545,6 +549,93 @@ if ($adId -gt 0) {
 if ($cjId -gt 0) {
   Check "eliminar el usuario de prueba -> 200" ((Invoke-Api "DELETE" "$UsuariosUrl/usuarios/$cjId" $null $token $null).Status -eq 200)
   Check "eliminarlo otra vez -> 404" ((Invoke-Api "DELETE" "$UsuariosUrl/usuarios/$cjId" $null $token $null).Status -eq 404)
+}
+
+# --- sesiones y bloqueo de login (un CAJERO de prueba) ---
+# Si tienes configurado el aviso por correo (ALERTA_CORREO y SMTP_* en .env), esta seccion hace que
+# llegue UN correo de aviso de bloqueo (de una cuenta de prueba).
+function Carga-Token($t) {
+  $p = ([string]$t).Split(".")[1].Replace("-", "+").Replace("_", "/")
+  while ($p.Length % 4) { $p += "=" }
+  return ([System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($p)) | ConvertFrom-Json)
+}
+$correoSe = "cajero.sesion.prueba@perrones.local"
+$passSe = "Cajero123!"
+$seId = 0
+$us = Invoke-Api "POST" "$UsuariosUrl/usuarios" @{ nombre = "Prueba"; apellido = "Sesion"; correo = $correoSe; telefono = "3000000003"; password = $passSe; rol = "CAJERO" } $token $null
+if ($us.Status -eq 201) {
+  $seId = [int]$us.Data.insertId
+} else {
+  $previoSe = @((Invoke-Api "GET" "$UsuariosUrl/usuarios" $null $token $null).Data) | Where-Object { $_.correo -eq $correoSe } | Select-Object -First 1
+  if ($previoSe) { $seId = [int]$previoSe.id; $null = Invoke-Api "POST" "$UsuariosUrl/usuarios/$seId/desbloquear" $null $token $null }
+}
+Check "crear el cajero de la prueba de sesiones" ($seId -gt 0) ("estado " + $us.Status + " " + $us.Text)
+if ($seId -gt 0) {
+  $l1 = Invoke-Api "POST" "$UsuariosUrl/usuarios/login" @{ correo = $correoSe; password = $passSe } $null $null
+  Check "login correcto -> 200 con token" (($l1.Status -eq 200) -and $l1.Data.token) ("estado " + $l1.Status + " " + $l1.Text)
+  if (($l1.Status -eq 200) -and $l1.Data.token) {
+    $t1 = $l1.Data.token
+    $c1 = Carga-Token $t1
+    Check "el token trae sid y dura 15 minutos o menos" (($c1.sid) -and (($c1.exp - $c1.iat) -le 900)) ("exp-iat = " + ($c1.exp - $c1.iat))
+    $r1 = Invoke-Api "POST" "$UsuariosUrl/usuarios/renovar" $null $t1 $null
+    Check "renovar la sesion -> 200 con token nuevo y el mismo rol" (($r1.Status -eq 200) -and $r1.Data.token -and ($r1.Data.rol -eq "CAJERO")) ("estado " + $r1.Status + " " + $r1.Text)
+    Check "renovar sin token -> 401" ((Invoke-Api "POST" "$UsuariosUrl/usuarios/renovar" $null $null $null).Status -eq 401)
+    Check "el cajero no puede desbloquear usuarios -> 403" ((Invoke-Api "POST" "$UsuariosUrl/usuarios/$seId/desbloquear" $null $t1 $null).Status -eq 403)
+  }
+
+  # Bloqueo por intentos fallidos: se sigue con clave mala hasta que responda 429
+  $bloqueadoEn = 0
+  for ($i = 1; $i -le 12; $i++) {
+    $m = Invoke-Api "POST" "$UsuariosUrl/usuarios/login" @{ correo = $correoSe; password = "ClaveMala$i!" } $null $null
+    if ($m.Status -eq 429) { $bloqueadoEn = $i; break }
+    if ($m.Status -ne 401) { break }
+  }
+  Check "clave mala repetida: se bloquea la cuenta (429)" ($bloqueadoEn -gt 0) ("ultimo estado " + $m.Status + " " + $m.Text)
+  Check "no se bloquea antes del tercer intento" ($bloqueadoEn -ge 3) ("se bloqueo en el intento " + $bloqueadoEn)
+  Check "el mensaje habla de minutos" (($bloqueadoEn -gt 0) -and ([string]$m.Data.error -match "minuto")) $m.Text
+  $lb = Invoke-Api "POST" "$UsuariosUrl/usuarios/login" @{ correo = $correoSe; password = $passSe } $null $null
+  Check "bloqueada: ni con la clave correcta entra (429)" ($lb.Status -eq 429) ("estado " + $lb.Status + " " + $lb.Text)
+  $lista = @((Invoke-Api "GET" "$UsuariosUrl/usuarios" $null $token $null).Data) | Where-Object { [int]$_.id -eq $seId } | Select-Object -First 1
+  Check "el ADMIN ve el usuario como bloqueado" (($lista) -and ([int]$lista.bloqueado_segundos -gt 0)) ($lista | ConvertTo-Json -Compress)
+
+  # Un correo que no existe se comporta igual (no delata si la cuenta existe)
+  $fantasma = "fantasma.sesion.prueba@perrones.local"
+  $fa = $null; $fBloq = 0
+  for ($i = 1; $i -le 12; $i++) {
+    $fa = Invoke-Api "POST" "$UsuariosUrl/usuarios/login" @{ correo = $fantasma; password = "ClaveMala$i!" } $null $null
+    if ($fa.Status -eq 429) { $fBloq = $i; break }
+    if ($fa.Status -ne 401) { break }
+  }
+  Check "un correo que no existe tambien se bloquea, en el mismo intento" ($fBloq -eq $bloqueadoEn) ("fantasma: $fBloq, real: $bloqueadoEn")
+
+  $d = Invoke-Api "POST" "$UsuariosUrl/usuarios/$seId/desbloquear" $null $token $null
+  Check "el ADMIN desbloquea al usuario -> 200" ($d.Status -eq 200) ("estado " + $d.Status + " " + $d.Text)
+  Check "desbloquear un usuario que no existe -> 404" ((Invoke-Api "POST" "$UsuariosUrl/usuarios/99999999/desbloquear" $null $token $null).Status -eq 404)
+  $l2 = Invoke-Api "POST" "$UsuariosUrl/usuarios/login" @{ correo = $correoSe; password = $passSe } $null $null
+  Check "desbloqueado: vuelve a entrar con la clave correcta" (($l2.Status -eq 200) -and $l2.Data.token) ("estado " + $l2.Status + " " + $l2.Text)
+
+  if (($l2.Status -eq 200) -and $l2.Data.token) {
+    $t2 = $l2.Data.token
+    Check "cerrar sesion -> 200" ((Invoke-Api "POST" "$UsuariosUrl/usuarios/logout" $null $t2 $null).Status -eq 200)
+    Check "con la sesion cerrada ya no se puede renovar (401)" ((Invoke-Api "POST" "$UsuariosUrl/usuarios/renovar" $null $t2 $null).Status -eq 401)
+  }
+  if ($t1) {
+    Check "otra sesion del mismo usuario sigue renovando" ((Invoke-Api "POST" "$UsuariosUrl/usuarios/renovar" $null $t1 $null).Status -eq 200)
+    # Cambiar la clave cierra todas sus sesiones
+    $nuevaPass = "ClaveNueva123!"
+    Check "el ADMIN cambia la clave del cajero -> 200" ((Invoke-Api "PATCH" "$UsuariosUrl/usuarios/$seId" @{ password = $nuevaPass } $token $null).Status -eq 200)
+    Check "cambiada la clave, su sesion abierta ya no renueva (401)" ((Invoke-Api "POST" "$UsuariosUrl/usuarios/renovar" $null $t1 $null).Status -eq 401)
+    Check "la clave vieja ya no entra (401)" ((Invoke-Api "POST" "$UsuariosUrl/usuarios/login" @{ correo = $correoSe; password = $passSe } $null $null).Status -eq 401)
+    $l3 = Invoke-Api "POST" "$UsuariosUrl/usuarios/login" @{ correo = $correoSe; password = $nuevaPass } $null $null
+    Check "la clave nueva si entra" (($l3.Status -eq 200) -and $l3.Data.token) ("estado " + $l3.Status + " " + $l3.Text)
+    if (($l3.Status -eq 200) -and $l3.Data.token) {
+      $t3 = $l3.Data.token
+      Check "eliminar al usuario -> 200" ((Invoke-Api "DELETE" "$UsuariosUrl/usuarios/$seId" $null $token $null).Status -eq 200)
+      Check "usuario eliminado: su sesion ya no renueva (401)" ((Invoke-Api "POST" "$UsuariosUrl/usuarios/renovar" $null $t3 $null).Status -eq 401)
+    }
+  }
+  # por si la prueba se corto a medias: se asegura que no quede el usuario
+  $null = Invoke-Api "DELETE" "$UsuariosUrl/usuarios/$seId" $null $token $null
 }
 
 # --- cantidad de mesas ---
@@ -1228,6 +1319,7 @@ if ($keys) { $sql += "DELETE FROM facturacion.idempotency_keys WHERE idempotency
 if ($idsO) { $sql += "DELETE FROM ordenes.detalle_orden WHERE orden_id IN ($idsO);" }
 if ($idsO) { $sql += "DELETE FROM ordenes.ordenes WHERE id IN ($idsO);" }
 if ($idsT) { $sql += "DELETE FROM turnos.turnos WHERE id IN ($idsT);" }
+$sql += "DELETE FROM usuarios.intentos_login WHERE correo LIKE '%.sesion.prueba@perrones.local';"
 $rutaSql = Join-Path $PSScriptRoot "limpiar_pruebas.sql"
 [System.IO.File]::WriteAllLines($rutaSql, $sql, (New-Object System.Text.UTF8Encoding($false)))
 Write-Host ""

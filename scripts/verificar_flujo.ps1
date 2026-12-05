@@ -1008,6 +1008,133 @@ if ($anId -gt 0) {
   Check "eliminar el cajero de prueba de anulaciones -> 200" ((Invoke-Api "DELETE" "$UsuariosUrl/usuarios/$anId" $null $token $null).Status -eq 200)
 }
 
+Titulo "13b. Cambio de producto en una venta ya pagada"
+$correoCp = "cajero.prueba.cambios@perrones.local"
+$passCp = "Cajero123!"
+$cpId = 0
+$ucp = Invoke-Api "POST" "$UsuariosUrl/usuarios" @{ nombre = "Prueba"; apellido = "Cambios"; correo = $correoCp; telefono = "3000000004"; password = $passCp; rol = "CAJERO" } $token $null
+if ($ucp.Status -eq 201) {
+  $cpId = [int]$ucp.Data.insertId
+} else {
+  $previoCp = @((Invoke-Api "GET" "$UsuariosUrl/usuarios" $null $token $null).Data) | Where-Object { $_.correo -eq $correoCp } | Select-Object -First 1
+  if ($previoCp) { $cpId = [int]$previoCp.id }
+}
+Check "crear cajero de prueba para cambios -> 201" ($ucp.Status -eq 201) ("estado " + $ucp.Status + " " + $ucp.Text)
+$lcp = Invoke-Api "POST" "$UsuariosUrl/usuarios/login" @{ correo = $correoCp; password = $passCp } $null $null
+Check "el cajero de cambios inicia sesion" (($lcp.Status -eq 200) -and $lcp.Data.token) ("estado " + $lcp.Status + " " + $lcp.Text)
+
+# Cuatro productos de prueba con precios distintos (se borran al final)
+$prodCp = @{}
+foreach ($def in @(@{ k = "barato"; n = "ZZ cambio barato"; p = 1000 }, @{ k = "medio"; n = "ZZ cambio medio"; p = 2000 }, @{ k = "caro"; n = "ZZ cambio caro"; p = 5000 }, @{ k = "agotado"; n = "ZZ cambio agotado"; p = 3000 })) {
+  $rp = Invoke-Api "POST" "$ProductosUrl/productos" @{ nombre = $def.n; precio = $def.p; categoria = "Extras"; descripcion = "se borra al final"; imagen = "" } $token $null
+  if ($rp.Status -eq 201) { $prodCp[$def.k] = [int]$rp.Data.producto.id }
+}
+Check "crear los 4 productos de prueba del cambio" ($prodCp.Count -eq 4) ("se crearon " + $prodCp.Count)
+if ($prodCp.ContainsKey("agotado")) {
+  Check "marcar uno agotado -> 200" ((Invoke-Api "PATCH" "$ProductosUrl/productos/$($prodCp['agotado'])" @{ disponible = $false } $token $null).Status -eq 200)
+}
+
+if (($lcp.Status -eq 200) -and $lcp.Data.token -and ($prodCp.Count -eq 4)) {
+  $tcp = $lcp.Data.token
+  $baseCp = 10000
+  $abCp = Invoke-Api "POST" "$TurnosUrl/turnos/abrir" @{ base_efectivo = $baseCp; nota = "prueba de cambios (verificar_flujo)" } $tcp $null
+  Check "el cajero abre su turno -> 201" ($abCp.Status -eq 201) ("estado " + $abCp.Status + " " + $abCp.Text)
+  if ($abCp.Status -eq 201) {
+    $turnoCp = [int64]$abCp.Data.turno.id
+    $script:turnosCreados += $turnoCp
+
+    # Venta: 2 unidades del producto medio (4.000) en efectivo, ya entregada
+    $oCp = Nueva-Orden $tcp $prodCp["medio"] 2
+    $fCp = Facturar $tcp ([int64]$oCp.Data.orden_id) @(@{ metodo_pago = "EFECTIVO"; valor = 4000 }) 0 $null
+    Check "se cobro la venta de prueba (2 x 2.000)" (($oCp.Status -eq 201) -and ($fCp.Status -eq 201)) ("estados " + $oCp.Status + "," + $fCp.Status)
+    if (($oCp.Status -eq 201) -and ($fCp.Status -eq 201)) {
+      $ordCp = [int64]$oCp.Data.orden_id
+      $facCp = [int64]$fCp.Data.factura_id
+      $null = Cambiar-Estado $tcp $ordCp "ENTREGADA"
+      Check "la orden quedo ENTREGADA y PAGADA" ((Obtener-Orden $tcp $ordCp).Data.estado -eq "ENTREGADA")
+      $detCp = @((Obtener-Orden $tcp $ordCp).Data.detalle)[0]
+      $urlCp = "$FacturacionUrl/facturas/$facCp/cambio-producto"
+      $motivoCp = "Prueba: el cliente cambio de idea"
+
+      # --- validaciones: no deben dejar rastro ---
+      Check "sin token no se cambia -> 401" ((Invoke-Api "POST" $urlCp @{ detalle_id = [int64]$detCp.id; producto_id = $prodCp["caro"]; motivo = $motivoCp } $null $null).Status -eq 401)
+      Check "cambio sin motivo -> 400" ((Invoke-Api "POST" $urlCp @{ detalle_id = [int64]$detCp.id; producto_id = $prodCp["caro"]; motivo = "" } $tcp $null).Status -eq 400)
+      Check "cambio con un metodo inventado -> 400" ((Invoke-Api "POST" $urlCp @{ detalle_id = [int64]$detCp.id; producto_id = $prodCp["caro"]; motivo = $motivoCp; metodo_pago = "CHEQUE" } $tcp $null).Status -eq 400)
+      Check "cambio por un producto que no existe -> 404" ((Invoke-Api "POST" $urlCp @{ detalle_id = [int64]$detCp.id; producto_id = 999999999; motivo = $motivoCp } $tcp $null).Status -eq 404)
+      Check "cambio por el mismo producto -> 400" ((Invoke-Api "POST" $urlCp @{ detalle_id = [int64]$detCp.id; producto_id = $prodCp["medio"]; motivo = $motivoCp } $tcp $null).Status -eq 400)
+      Check "cambiar mas unidades de las que hay -> 400" ((Invoke-Api "POST" $urlCp @{ detalle_id = [int64]$detCp.id; producto_id = $prodCp["caro"]; cantidad = 3; motivo = $motivoCp } $tcp $null).Status -eq 400)
+      Check "cambiar por un producto agotado -> 409" ((Invoke-Api "POST" $urlCp @{ detalle_id = [int64]$detCp.id; producto_id = $prodCp["agotado"]; motivo = $motivoCp } $tcp $null).Status -eq 409)
+      Check "cambiar una linea que no es de la venta -> 404" ((Invoke-Api "POST" $urlCp @{ detalle_id = 999999999; producto_id = $prodCp["caro"]; motivo = $motivoCp } $tcp $null).Status -eq 404)
+      Check "cambiar en una factura que no existe -> 404" ((Invoke-Api "POST" "$FacturacionUrl/facturas/999999999/cambio-producto" @{ detalle_id = [int64]$detCp.id; producto_id = $prodCp["caro"]; motivo = $motivoCp } $tcp $null).Status -eq 404)
+      $ordCp0 = (Obtener-Orden $tcp $ordCp).Data
+      Check "esos rechazos no tocaron el pedido ni dejaron cambios" (($ordCp0.estado -eq "ENTREGADA") -and (@($ordCp0.detalle).Count -eq 1) -and (@($ordCp0.cambios).Count -eq 0) -and ([int64]$ordCp0.subtotal -eq 4000) -and ([int](Invoke-Api "GET" "$FacturacionUrl/cambios?factura_id=$facCp" $null $tcp $null).Data.cantidad -eq 0))
+
+      # --- el nuevo producto cuesta MAS: se cobra la diferencia con tarjeta ---
+      $refCp = "pc-" + [guid]::NewGuid().ToString("N")
+      $cuerpoExc = @{ detalle_id = [int64]$detCp.id; producto_id = $prodCp["caro"]; cantidad = 1; motivo = $motivoCp; metodo_pago = "TARJETA"; referencia = $refCp }
+      $cx = Invoke-Api "POST" $urlCp $cuerpoExc $tcp $null
+      Check "cambiar 1 unidad de 2.000 por una de 5.000 -> 201 y se cobran 3.000 con tarjeta" (($cx.Status -eq 201) -and ([int64]$cx.Data.cambio.valor_excedente -eq 3000) -and ([int64]$cx.Data.cambio.valor_devuelto -eq 0) -and ($cx.Data.cambio.metodo_pago -eq "TARJETA") -and ([int64]$cx.Data.cambio.turno_id -eq $turnoCp)) ("estado " + $cx.Status + " " + $cx.Text)
+      Check "el cambio no necesito aprobacion (no creo ninguna solicitud)" (@((Invoke-Api "GET" "$FacturacionUrl/solicitudes?factura_id=$facCp" $null $token $null).Data).Count -eq 0)
+      $rep = Invoke-Api "POST" $urlCp $cuerpoExc $tcp $null
+      Check "repetir la misma referencia -> 200 'repetido' y no cambia nada otra vez" (($rep.Status -eq 200) -and $rep.Data.repetido -and ([int](Invoke-Api "GET" "$FacturacionUrl/cambios?factura_id=$facCp" $null $tcp $null).Data.cantidad -eq 1)) ("estado " + $rep.Status + " " + $rep.Text)
+      $ordCp1 = (Obtener-Orden $tcp $ordCp).Data
+      Check "el pedido volvio a preparacion (PENDIENTE) y sigue PAGADO" (($ordCp1.estado -eq "PENDIENTE") -and ($ordCp1.estado_pago -eq "PAGADA")) ("estado " + $ordCp1.estado + " / " + $ordCp1.estado_pago)
+      Check "el pedido quedo con 1 unidad del producto medio y 1 del caro (7.000)" ((@($ordCp1.detalle).Count -eq 2) -and ([int64]$ordCp1.subtotal -eq 7000) -and (@($ordCp1.detalle | Where-Object { [int]$_.producto_id -eq $prodCp["caro"] }).Count -eq 1)) ("subtotal " + $ordCp1.subtotal)
+      Check "el pedido guardo el registro del cambio" (@($ordCp1.cambios).Count -eq 1)
+      $facDesp = (Invoke-Api "GET" "$FacturacionUrl/facturas/$facCp" $null $token $null).Data
+      Check "la factura original no cambio (4.000, efectivo)" (([int64]$facDesp.total -eq 4000) -and ($facDesp.estado -eq "EMITIDA") -and (@($facDesp.pagos).Count -eq 1))
+      $cuCp = Invoke-Api "GET" "$TurnosUrl/turnos/actual/cuadre" $null $tcp $null
+      Check "el excedente suma a las ventas del turno (tarjeta 3.000, total 7.000)" (([int64]$cuCp.Data.resumen.por_metodo.TARJETA.total -eq 3000) -and ([int64]$cuCp.Data.resumen.total -eq 7000)) ("tarjeta " + $cuCp.Data.resumen.por_metodo.TARJETA.total + " total " + $cuCp.Data.resumen.total)
+      Check "cobrar con tarjeta no cambia el efectivo esperado (base + 4.000)" ([int64]$cuCp.Data.esperado_con_base -eq ($baseCp + 4000)) ("esperado " + $cuCp.Data.esperado_con_base)
+
+      # --- el nuevo producto cuesta MENOS: se entrega la diferencia en efectivo ---
+      $detCaro = @($ordCp1.detalle | Where-Object { [int]$_.producto_id -eq $prodCp["caro"] })[0]
+      $cd = Invoke-Api "POST" $urlCp @{ detalle_id = [int64]$detCaro.id; producto_id = $prodCp["barato"]; motivo = "Prueba: prefirio algo mas barato" } $tcp $null
+      Check "cambiar el de 5.000 por uno de 1.000 -> 201 y se entregan 4.000 en efectivo (por defecto)" (($cd.Status -eq 201) -and ([int64]$cd.Data.cambio.valor_devuelto -eq 4000) -and ([int64]$cd.Data.cambio.valor_excedente -eq 0) -and ($cd.Data.cambio.metodo_pago -eq "EFECTIVO")) ("estado " + $cd.Status + " " + $cd.Text)
+      $cuCp2 = Invoke-Api "GET" "$TurnosUrl/turnos/actual/cuadre" $null $tcp $null
+      Check "la diferencia entregada baja el efectivo esperado (base + 4.000 - 4.000)" ([int64]$cuCp2.Data.esperado_con_base -eq $baseCp) ("esperado " + $cuCp2.Data.esperado_con_base)
+      Check "y aparece entre las devoluciones del turno (4.000 en efectivo)" (([int64]$cuCp2.Data.resumen.devoluciones.por_metodo.EFECTIVO.total -eq 4000) -and (@($cuCp2.Data.resumen.devoluciones.lista | Where-Object { $_.tipo -eq "CAMBIO_PRODUCTO" }).Count -eq 1))
+      Check "el cuadre trae el bloque de cambios (2 cambios, 3.000 cobrados, 4.000 entregados)" (([int]$cuCp2.Data.resumen.cambios.cantidad -eq 2) -and ([int64]$cuCp2.Data.resumen.cambios.excedente -eq 3000) -and ([int64]$cuCp2.Data.resumen.cambios.devuelto -eq 4000))
+      Check "las ventas brutas del turno siguen siendo 7.000 (4.000 vendidos + 3.000 de excedente)" ([int64]$cuCp2.Data.resumen.total -eq 7000)
+
+      # --- lo que se puede anular cambia con los cambios (4.000 - 1.000 netos = 3.000) ---
+      $anCp = Invoke-Api "POST" "$FacturacionUrl/solicitudes" @{ factura_id = $facCp; tipo = "ANULACION"; motivo = "Prueba: se anula la venta con cambios" } $tcp $null
+      Check "anular una venta con cambios: lo maximo a devolver es el total mas lo que sumaron y restaron los cambios (3.000)" (($anCp.Status -eq 201) -and ([int64]$anCp.Data.solicitud.valor_maximo -eq 3000)) ("estado " + $anCp.Status + " " + $anCp.Text)
+      Check "con una solicitud pendiente no se puede cambiar otro producto -> 409" ((Invoke-Api "POST" $urlCp @{ detalle_id = [int64]$detCp.id; producto_id = $prodCp["barato"]; motivo = $motivoCp } $tcp $null).Status -eq 409)
+      if ($anCp.Status -eq 201) {
+        Check "el ADMIN rechaza la anulacion de prueba -> 200" ((Invoke-Api "POST" "$FacturacionUrl/solicitudes/$([int64]$anCp.Data.solicitud.id)/rechazar" @{ nota = "Prueba: no se anula" } $token $null).Status -eq 200)
+      }
+
+      # --- listados ---
+      $lstAdm = Invoke-Api "GET" "$FacturacionUrl/cambios?turno_id=$turnoCp" $null $token $null
+      Check "el ADMIN ve los cambios del turno (2) con sus totales" (($lstAdm.Status -eq 200) -and ([int]$lstAdm.Data.cantidad -eq 2) -and ([int64]$lstAdm.Data.excedente -eq 3000) -and ([int64]$lstAdm.Data.devuelto -eq 4000)) ("estado " + $lstAdm.Status + " " + $lstAdm.Text)
+      Check "cada cambio trae quien lo hizo, el motivo y los dos productos" ((@($lstAdm.Data.lista | Where-Object { ($_.usuario_nombre) -and ($_.motivo) -and ($_.detalle.anterior.nombre) -and ($_.detalle.nuevo.nombre) }).Count -eq 2))
+      Check "el cajero ve los suyos" ([int](Invoke-Api "GET" "$FacturacionUrl/cambios?turno_id=$turnoCp" $null $tcp $null).Data.cantidad -eq 2)
+      Check "listar cambios con fechas mal escritas -> 400" ((Invoke-Api "GET" "$FacturacionUrl/cambios?desde=2026-13-45" $null $token $null).Status -eq 400)
+
+      # --- el pedido reabierto cuenta como pedido abierto: hay que entregarlo antes de cerrar ---
+      $cierreCp = @{ conteo = @{}; incluye_base = $false; deja_en_caja = 0; datafono_total = 3000 }
+      $cbCp = Invoke-Api "POST" "$TurnosUrl/turnos/$turnoCp/cerrar" $cierreCp $token $null
+      Check "con el pedido cambiado todavia en preparacion no se cierra el turno -> 409 PEDIDOS_ABIERTOS" (($cbCp.Status -eq 409) -and ($cbCp.Data.codigo -eq "PEDIDOS_ABIERTOS")) ("estado " + $cbCp.Status + " " + $cbCp.Text)
+      Check "el cajero entrega el pedido cambiado -> 200" ((Cambiar-Estado $tcp $ordCp "ENTREGADA").Status -eq 200)
+      $ccCp = Invoke-Api "POST" "$TurnosUrl/turnos/$turnoCp/cerrar" $cierreCp $token $null
+      Check "ya entregado, el ADMIN cierra el turno -> 200" ($ccCp.Status -eq 200) ("estado " + $ccCp.Status + " " + $ccCp.Text)
+      if ($ccCp.Status -eq 200) {
+        $tCp = $ccCp.Data.turno
+        Check "la foto del cierre incluye el excedente en las ventas (total 7.000, tarjeta 3.000, efectivo 4.000)" (([int64]$tCp.total_ventas -eq 7000) -and ([int64]$tCp.ventas_tarjeta -eq 3000) -and ([int64]$tCp.ventas_efectivo -eq 4000)) ("total " + $tCp.total_ventas + " tarjeta " + $tCp.ventas_tarjeta + " efectivo " + $tCp.ventas_efectivo)
+        Check "...y la diferencia entregada en las devoluciones (4.000 en efectivo)" ([int64]$tCp.devoluciones_efectivo -eq 4000)
+        Check "el efectivo esperado del cierre ya trae el cambio (4.000 - 4.000 = 0)" ([int64]$tCp.efectivo_esperado -eq 0) ("esperado " + $tCp.efectivo_esperado)
+      }
+    }
+  }
+}
+foreach ($k in @($prodCp.Keys)) {
+  Check ("eliminar el producto de prueba " + $k + " -> 200") ((Invoke-Api "DELETE" "$ProductosUrl/productos/$($prodCp[$k])" $null $token $null).Status -eq 200)
+}
+if ($cpId -gt 0) {
+  Check "eliminar el cajero de prueba de cambios -> 200" ((Invoke-Api "DELETE" "$UsuariosUrl/usuarios/$cpId" $null $token $null).Status -eq 200)
+}
+
 Titulo "14. Coherencia de TODOS los datos (ordenes vs facturas)"
 $ordenes = @((Invoke-Api "GET" "$OrdenesUrl/ordenes" $null $token $null).Data)
 $facturas = @((Invoke-Api "GET" "$FacturacionUrl/facturas" $null $token $null).Data)
@@ -1052,6 +1179,8 @@ $keys = (($script:clavesUsadas | Sort-Object -Unique) | ForEach-Object { "'" + $
 $idsT = ($script:turnosCreados | Sort-Object -Unique) -join ","
 $sql = @()
 $sql += "SET NAMES utf8mb4;"
+if ($idsF) { $sql += "DELETE FROM facturacion.cambios WHERE factura_id IN ($idsF);" }
+if ($idsO) { $sql += "DELETE FROM facturacion.cambios WHERE factura_id IN (SELECT id FROM facturacion.facturas WHERE orden_id IN ($idsO));" }
 if ($idsF) { $sql += "DELETE FROM facturacion.solicitudes WHERE factura_id IN ($idsF);" }
 if ($idsO) { $sql += "DELETE FROM facturacion.solicitudes WHERE factura_id IN (SELECT id FROM facturacion.facturas WHERE orden_id IN ($idsO));" }
 if ($idsF) { $sql += "DELETE FROM facturacion.pagos WHERE factura_id IN ($idsF);" }

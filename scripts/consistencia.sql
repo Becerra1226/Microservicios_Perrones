@@ -5,7 +5,7 @@
 --   docker cp scripts\consistencia.sql perrones_db:/tmp/consistencia.sql
 --   docker exec perrones_db sh -c "mysql -uroot -t < /tmp/consistencia.sql"
 --
--- Lo ideal es que las consultas 1 a 17 y 23 a 27 devuelvan 0 filas (la 30 y la 31 tambien; las marcadas "informativo" solo muestran datos).
+-- Lo ideal es que las consultas 1 a 17, 23 a 27, 30 a 33, 35 y 36 devuelvan 0 filas (las marcadas "informativo" solo muestran datos).
 SET NAMES utf8mb4;
 
 SELECT '1. Ordenes PAGADA sin factura (el caso [CRITICO] de los logs)' AS revision;
@@ -57,11 +57,13 @@ LEFT JOIN ordenes.detalle_orden d ON d.orden_id = o.id
 GROUP BY o.id, o.codigo, o.subtotal
 HAVING o.subtotal <> COALESCE(SUM(d.subtotal), 0);
 
-SELECT '9. Facturas cuyo subtotal no es el de su orden (se agregaron productos despues de cobrar)' AS revision;
-SELECT f.id, f.codigo, f.subtotal AS subtotal_factura, o.subtotal AS subtotal_orden
+SELECT '9. Facturas cuyo subtotal (mas lo que sumaron o restaron sus cambios de producto) no es el de su orden' AS revision;
+SELECT f.id, f.codigo, f.subtotal AS subtotal_factura,
+       COALESCE((SELECT SUM(c.valor_excedente - c.valor_devuelto) FROM facturacion.cambios c WHERE c.factura_id = f.id), 0) AS neto_cambios,
+       o.subtotal AS subtotal_orden
 FROM facturacion.facturas f
 JOIN ordenes.ordenes o ON o.id = f.orden_id
-WHERE f.subtotal <> o.subtotal;
+WHERE f.subtotal + COALESCE((SELECT SUM(c.valor_excedente - c.valor_devuelto) FROM facturacion.cambios c WHERE c.factura_id = f.id), 0) <> o.subtotal;
 
 SELECT '10. Mesas con una orden abierta que ya esta pagada y entregada (no deberia ocupar la mesa)' AS revision;
 SELECT m.numero, o.id, o.codigo, o.estado, o.estado_pago
@@ -81,13 +83,14 @@ FROM facturacion.facturas f
 LEFT JOIN turnos.turnos t ON t.id = f.turno_id
 WHERE f.turno_id IS NOT NULL AND t.id IS NULL;
 
-SELECT '13. Turnos cerrados cuyo total guardado no coincide con sus facturas' AS revision;
-SELECT t.id, t.usuario_nombre, t.total_ventas AS total_guardado, COALESCE(SUM(f.total), 0) AS total_facturas
+SELECT '13. Turnos cerrados cuyo total guardado no coincide con sus facturas (mas el excedente cobrado en cambios de producto)' AS revision;
+SELECT t.id, t.usuario_nombre, t.total_ventas AS total_guardado,
+       COALESCE(SUM(f.total), 0) + COALESCE((SELECT SUM(c.valor_excedente) FROM facturacion.cambios c WHERE c.turno_id = t.id), 0) AS total_facturas
 FROM turnos.turnos t
 LEFT JOIN facturacion.facturas f ON f.turno_id = t.id
 WHERE t.estado = 'CERRADO'
 GROUP BY t.id, t.usuario_nombre, t.total_ventas
-HAVING t.total_ventas <> COALESCE(SUM(f.total), 0);
+HAVING t.total_ventas <> total_facturas;
 
 SELECT '14. Turnos cerrados donde diferencia <> contado - esperado' AS revision;
 SELECT id, usuario_nombre, efectivo_esperado, efectivo_contado, diferencia
@@ -172,26 +175,40 @@ WHERE valor_devolver > valor_maximo
    OR (estado <> 'APROBADA' AND (valor_devolver <> 0 OR devuelto = 1))
    OR (devuelto = 1 AND (devuelto_turno_id IS NULL OR metodo_devolucion IS NULL OR valor_devolver <= 0));
 
-SELECT '26. Facturas a las que se les devolvio mas de lo que cobraron' AS revision;
-SELECT f.id, f.codigo, f.total, SUM(s.valor_devolver) AS devuelto_o_aprobado
+SELECT '26. Facturas a las que se les devolvio mas de lo que cobraron (contando lo que sumaron o restaron sus cambios de producto)' AS revision;
+SELECT f.id, f.codigo, f.total,
+       COALESCE((SELECT SUM(c.valor_excedente - c.valor_devuelto) FROM facturacion.cambios c WHERE c.factura_id = f.id), 0) AS neto_cambios,
+       SUM(s.valor_devolver) AS devuelto_o_aprobado
 FROM facturacion.facturas f
 JOIN facturacion.solicitudes s ON s.factura_id = f.id AND s.estado = 'APROBADA'
 GROUP BY f.id, f.codigo, f.total
-HAVING SUM(s.valor_devolver) > f.total;
+HAVING SUM(s.valor_devolver) > f.total + neto_cambios;
 
-SELECT '27. Turnos cerrados cuya foto de devoluciones no coincide con las solicitudes' AS revision;
+SELECT '27. Turnos cerrados cuya foto de devoluciones no coincide con las solicitudes entregadas y las diferencias de cambios de producto' AS revision;
 SELECT t.id, t.usuario_nombre,
        t.devoluciones_efectivo, t.devoluciones_tarjeta, t.devoluciones_transferencia,
-       COALESCE(SUM(CASE WHEN s.metodo_devolucion = 'EFECTIVO' THEN s.valor_devolver END), 0) AS efectivo_real,
-       COALESCE(SUM(CASE WHEN s.metodo_devolucion = 'TARJETA' THEN s.valor_devolver END), 0) AS tarjeta_real,
-       COALESCE(SUM(CASE WHEN s.metodo_devolucion = 'TRANSFERENCIA' THEN s.valor_devolver END), 0) AS transferencia_real
+       COALESCE(r.efectivo_real, 0) AS efectivo_real,
+       COALESCE(r.tarjeta_real, 0) AS tarjeta_real,
+       COALESCE(r.transferencia_real, 0) AS transferencia_real
 FROM turnos.turnos t
-LEFT JOIN facturacion.solicitudes s ON s.devuelto_turno_id = t.id AND s.devuelto = 1
+LEFT JOIN (
+  SELECT turno_id,
+         SUM(CASE WHEN metodo = 'EFECTIVO' THEN valor ELSE 0 END) AS efectivo_real,
+         SUM(CASE WHEN metodo = 'TARJETA' THEN valor ELSE 0 END) AS tarjeta_real,
+         SUM(CASE WHEN metodo = 'TRANSFERENCIA' THEN valor ELSE 0 END) AS transferencia_real
+  FROM (
+    SELECT devuelto_turno_id AS turno_id, metodo_devolucion AS metodo, valor_devolver AS valor
+    FROM facturacion.solicitudes WHERE devuelto = 1
+    UNION ALL
+    SELECT turno_id, metodo_pago, valor_devuelto
+    FROM facturacion.cambios WHERE valor_devuelto > 0
+  ) d
+  GROUP BY turno_id
+) r ON r.turno_id = t.id
 WHERE t.estado = 'CERRADO' AND t.devoluciones_efectivo IS NOT NULL
-GROUP BY t.id, t.usuario_nombre, t.devoluciones_efectivo, t.devoluciones_tarjeta, t.devoluciones_transferencia
-HAVING t.devoluciones_efectivo <> efectivo_real
-    OR t.devoluciones_tarjeta <> tarjeta_real
-    OR t.devoluciones_transferencia <> transferencia_real;
+  AND (t.devoluciones_efectivo <> COALESCE(r.efectivo_real, 0)
+    OR t.devoluciones_tarjeta <> COALESCE(r.tarjeta_real, 0)
+    OR t.devoluciones_transferencia <> COALESCE(r.transferencia_real, 0));
 
 SELECT '28. (informativo) Solicitudes pendientes o con dinero aprobado que aun no se devuelve' AS revision;
 SELECT s.id, f.codigo AS factura, s.tipo, s.estado, s.valor_devolver, s.solicitado_por_nombre, s.creada_en
@@ -244,4 +261,31 @@ SELECT '34. (informativo) Devoluciones aprobadas por entregar: ese dinero debe e
 SELECT COUNT(*) AS cantidad, COALESCE(SUM(valor_devolver), 0) AS total
 FROM facturacion.solicitudes
 WHERE estado = 'APROBADA' AND valor_devolver > 0 AND devuelto = 0;
+
+SELECT '35. Cambios de producto mal registrados (excedente y devolucion a la vez, sin metodo, sin motivo o con un turno que no existe; migracion 010)' AS revision;
+SELECT c.id, c.factura_id, c.turno_id, c.valor_excedente, c.valor_devuelto, c.metodo_pago
+FROM facturacion.cambios c
+LEFT JOIN turnos.turnos t ON t.id = c.turno_id
+WHERE (c.valor_excedente > 0 AND c.valor_devuelto > 0)
+   OR ((c.valor_excedente > 0 OR c.valor_devuelto > 0) AND c.metodo_pago IS NULL)
+   OR CHAR_LENGTH(TRIM(c.motivo)) < 5
+   OR t.id IS NULL;
+
+SELECT '36. Cambios de producto que existen en un solo servicio (el caso [CRITICO] del log de facturacion)' AS revision;
+SELECT 'esta en facturacion y no en ordenes' AS problema, c.id, c.referencia, c.orden_id
+FROM facturacion.cambios c
+LEFT JOIN ordenes.cambios_producto p ON p.referencia = c.referencia
+WHERE p.id IS NULL
+UNION ALL
+SELECT 'esta en ordenes y no en facturacion', p.id, p.referencia, p.orden_id
+FROM ordenes.cambios_producto p
+LEFT JOIN facturacion.cambios c ON c.referencia = p.referencia
+WHERE c.id IS NULL;
+
+SELECT '37. (informativo) Cambios de producto por turno: lo cobrado de mas y lo entregado' AS revision;
+SELECT c.turno_id, COUNT(*) AS cambios, SUM(c.valor_excedente) AS cobrado, SUM(c.valor_devuelto) AS entregado
+FROM facturacion.cambios c
+GROUP BY c.turno_id
+ORDER BY c.turno_id DESC
+LIMIT 20;
 

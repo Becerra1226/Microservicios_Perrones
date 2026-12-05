@@ -187,6 +187,20 @@ Toda cancelación exige un **motivo escrito** (entre 5 y 255 letras) que el admi
 * **Devolver el dinero:** cuando se aprueba, el cajero le entrega el dinero al cliente y pulsa **"Ya devolví el dinero"** en *Mis solicitudes* (elige si fue en efectivo, tarjeta o transferencia). Recién ahí se descuenta del cuadre del turno en el que está trabajando. Un turno ya cerrado nunca se modifica.
 * Una venta anulada **sigue contando como venta de su turno** original (aparece marcada ANULADA) y su pedido no se vuelve a cobrar. Una venta solo puede tener una solicitud pendiente a la vez.
 
+**Cambiar un producto por otro en una venta ya cobrada**
+
+Si el cliente pide otra cosa después de pagar, el **cajero lo resuelve al instante, sin esperar al administrador**: en **Mi turno y ventas** pulsa **"Corregir"** (la primera opción es *Cambiar un producto por otro*), o el botón de cambio que tiene cada línea en **Entregas** y en el panel de una mesa pagada.
+
+1. Elige la línea y cuántas unidades cambia, busca el producto nuevo (los agotados no se pueden elegir) y escribe el motivo (mínimo 5 letras).
+2. El sistema calcula la diferencia con el precio actual de cada producto:
+   * **El nuevo cuesta más:** se **cobra el excedente en el momento** (efectivo por defecto, o tarjeta / transferencia). Entra como venta del turno actual.
+   * **El nuevo cuesta menos:** se **entrega la diferencia en el momento** (efectivo por defecto, o tarjeta / transferencia). Queda registrada como ya devuelta en el turno actual y baja el efectivo esperado (o lo que debe marcar el datáfono).
+   * **Mismo precio:** solo se cambia, sin dinero.
+3. **Cocina:** el pedido se corrige (sale el producto viejo, entra el nuevo en una tanda nueva) y vuelve a **preparación**; sigue marcado como pagado. Hay que entregarlo otra vez; **mientras no se entregue cuenta como pedido abierto** y no deja cerrar el turno.
+4. El **administrador** no aprueba nada, pero lo ve todo: pestaña **Cambios de producto** en *Administración → Anulaciones* (quién, cuándo, qué por qué, motivo, diferencia y método), y cada venta con cambios aparece marcada **"Con cambio"** en el resumen.
+
+Reglas: necesita turno abierto; un cajero solo cambia en ventas que cobró él (el administrador, en cualquiera); la venta debe estar emitida (no anulada) y sin solicitud pendiente; no se puede cambiar una línea que ya tiene una devolución parcial aprobada. Si se repite el mismo envío (doble clic, mala conexión) no se cobra dos veces: cada cambio lleva una `referencia` única. Una anulación o devolución posterior ya cuenta lo que sumaron o restaron los cambios.
+
 ---
 
 ## Roles y permisos
@@ -200,6 +214,7 @@ Todas las rutas (menos el inicio de sesión) exigen un token válido. Hay dos ro
 | Cobrar (con turno abierto) | Sí | Sí |
 | Cancelar un producto o pedido sin cobrar (con motivo) | Sí | Sí |
 | Pedir anulación, devolución o cambio de método sobre ventas que cobró él | Sí | Sí |
+| Cambiar un producto por otro en una venta ya cobrada (cobrando el excedente o entregando la diferencia, sin aprobación) | Sí, solo en lo que cobró él | Sí |
 | Aprobar o rechazar solicitudes, ver el historial de cancelaciones | No | Sí |
 | Abrir / cerrar su propio turno, anotar comprobantes y gastos | Sí | Sí |
 | Entregar una devolución aprobada (con turno abierto, aunque la haya pedido otro cajero) | Sí | Sí |
@@ -241,6 +256,13 @@ Un administrador no puede borrarse a sí mismo ni quitarse el rol de ADMIN (así
 * Un cajero solo pide sobre lo que cobró él; solo el ADMIN aprueba o rechaza (el rechazo exige razón).
 * La devolución se cuenta en el turno donde el cajero confirma "Ya devolví el dinero" (necesita turno abierto). Efectivo devuelto baja el efectivo esperado; tarjeta devuelta baja lo que debe marcar el datáfono; transferencia queda informativa.
 * Un cambio de método solo corrige el cuadre si la venta es de un turno que sigue abierto; si el turno ya cerró, queda como nota aprobada y el cierre no cambia.
+
+**Cambio de producto en una venta pagada**
+
+* Tabla `facturacion.cambios` (una fila por cambio: factura, orden, turno, cajero, motivo, `detalle` en JSON, `valor_excedente` o `valor_devuelto`, método) y `ordenes.cambios_producto` (la corrección de la orden). Ambas comparten la `referencia` única, que además hace el envío idempotente. Las facturas no se modifican: `facturas.total` sigue siendo lo que se cobró al principio.
+* El excedente cuenta como venta (y por método) del turno **donde se cobra el cambio**; la diferencia entregada cuenta como devolución de ese mismo turno. Si el turno ya cerró, nunca se toca. `por_metodo`, `total` y `devoluciones` de los reportes ya los incluyen; en `devoluciones.lista` la diferencia aparece con `tipo: "CAMBIO_PRODUCTO"` y el bloque `cambios {cantidad, excedente, devuelto, lista}` los detalla. El servicio de turnos no cambió: sigue leyendo el reporte de facturación.
+* Neto de cambios de una factura = suma de excedentes − suma de diferencias entregadas. Se tiene en cuenta en el máximo que se puede anular y en el límite de una devolución parcial.
+* Orden de operaciones: facturación bloquea la factura, valida, pide el cambio a ordenes (que lo hace en una transacción y devuelve el pedido a `PENDIENTE` conservando `PAGADA`) y luego guarda el registro. Si ese último guardado fallara, queda un aviso `[CRITICO]` con la referencia en el log de facturacion y la revisión 36 de `consistencia.sql` lo detecta.
 
 **Turnos**
 
@@ -315,6 +337,8 @@ Categorías válidas: `Perros`, `Perras`, `Desgranados/Salchipapa`, `Bebidas`, `
 | `POST /solicitudes/:id/aprobar` | ADMIN | Body `{valor_devolver?, nota?}`. Una anulación deja la factura `ANULADA` y el pedido cancelado. |
 | `POST /solicitudes/:id/rechazar` | ADMIN | Body `{nota}` obligatoria. |
 | `GET /solicitudes/por-entregar` | Con sesión | `{cantidad, total, lista}`: devoluciones aprobadas sin entregar, de cualquier cajero (ese dinero queda apartado en la caja). |
+| `POST /facturas/:id/cambio-producto` | Con turno abierto | Cambia un producto de una venta ya cobrada. Body `{detalle_id, producto_id, cantidad?, motivo, metodo_pago?, referencia?}` (`metodo_pago` por defecto `EFECTIVO`, solo se usa si hay diferencia). Un cajero solo en ventas suyas. Responde 201 con `{mensaje, repetido, cambio, orden}`; si la `referencia` ya existía, 200 con `repetido: true` y el mismo cambio. 409 si hay solicitud pendiente, la venta está anulada o el producto está agotado. |
+| `GET /cambios?turno_id=&factura_id=&desde=&hasta=` | Con sesión | `{cantidad, excedente, devuelto, lista}`. El ADMIN ve todos; un cajero, los suyos. |
 | `POST /solicitudes/:id/devolver` | Con turno abierto | Confirma que se devolvió el dinero (puede ser otro cajero distinto del que la pidió). Body `{metodo_devolucion}`. |
 | `GET /reportes/resumen?desde=&hasta=` | ADMIN | Ventas por rango (AAAA-MM-DD, máximo 366 días; sin fechas = hoy). |
 | `GET /reportes/turno/:id` | Dueño del turno o ADMIN | Ventas de un turno (un cajero solo ve lo que cobró él). |
@@ -364,6 +388,7 @@ Si ya tienes datos, aplica solo las migraciones que falten, en orden, de `databa
 | 007 | Anulaciones y devoluciones: `facturas.estado`, tabla `facturacion.solicitudes` y columnas de devoluciones en `turnos`. Se puede repetir sin problema. |
 | 008 | Tabla `ordenes.cancelaciones` (motivo de cada cancelación). Se puede repetir sin problema. |
 | 009 | Gastos del turno (tabla `turnos.gastos`), foto de gastos y devoluciones apartadas en `turnos`, y `borrador_cierre` (cierre guardado). Se puede repetir sin problema. |
+| 010 | Cambio de producto en una venta pagada: tablas `facturacion.cambios` y `ordenes.cambios_producto`. Se puede repetir sin problema. **Aplícala antes de reconstruir** `ordenes` y `facturacion`: `GET /ordenes/:id` ya lee esa tabla. |
 
 Cómo aplicar una migración en la base que está corriendo en Docker:
 
@@ -457,8 +482,11 @@ Notas para quien programe:
 
 * El token se guarda en `localStorage` del navegador y al cerrar sesión no se invalida en el servidor (vence solo).
 * No hay protección contra intentos repetidos de contraseña en el inicio de sesión.
-* Los productos devueltos no vuelven a ningún inventario (no hay inventario todavía) y una devolución parcial no cambia el pedido de cocina.
-* Una venta solo admite una solicitud pendiente a la vez; para cambiar un producto ya cobrado se hace una devolución parcial y una venta nueva.
+* Los productos devueltos no vuelven a ningún inventario (no hay inventario todavía) y una devolución parcial no cambia el pedido de cocina (el cambio de producto sí lo corrige).
+* Una venta solo admite una solicitud pendiente a la vez, y mientras la tenga no se puede cambiar un producto.
+* Un cambio de producto que reabre un pedido ya entregado falla si otra orden ya ocupó la mesa (el mensaje lo explica).
+* Si el registro del cambio fallara en facturación justo después de corregirse la orden, no se revierte solo: queda el aviso `[CRITICO]` en el log y la revisión 36 de `consistencia.sql`.
+* `POST /ordenes/:id/cambiar-producto` (servicio ordenes) lo puede llamar cualquier usuario con sesión, igual que `PATCH /ordenes/:id/pago`: la regla de caja se aplica en facturación, pero no hay un secreto entre servicios. Pendiente de endurecer junto con la matriz de permisos.
 * Si un cobro cae justo entre la lectura del resumen y el cierre del turno, esa factura queda con el turno pero fuera de la foto del cierre (la revisión 13 de `consistencia.sql` lo detecta).
 * Deshacer el pago de una cuenta ya cerrada falla si otra orden ya ocupó la mesa.
 * Los comprobantes de transferencia guardan solo el valor, no la foto.

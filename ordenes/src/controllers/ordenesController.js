@@ -505,6 +505,7 @@ router.get("/ordenes/:id", async (req, res) => {
     // Agregar el detalle al objeto de la orden
     orden[0].detalle = detalle;
     orden[0].cancelaciones = await ordenesModel.getCancelacionesDeOrden(id);
+    orden[0].cambios = await ordenesModel.getCambiosDeOrden(id);
 
     res.json(orden[0]);
   } catch (error) {
@@ -845,6 +846,74 @@ router.post("/ordenes/:id/cancelar-producto", async (req, res) => {
     res.status(500).json({
       error: "Error al cancelar el producto",
     });
+  }
+});
+
+// Cambia un producto de una orden YA PAGADA por otro (lo llama el MS Facturación, que cobra el
+// excedente o devuelve la diferencia). La orden vuelve a preparación con el producto nuevo.
+// POST /ordenes/:id/cambiar-producto   { detalle_id, cantidad?, producto_id, referencia }
+router.post("/ordenes/:id/cambiar-producto", async (req, res) => {
+  try {
+    const id = idValido(req.params.id);
+    const { detalle_id, cantidad, producto_id, referencia } = req.body || {};
+
+    if (!id) throw new ErrorDeServicio(400, "Id de orden inválido");
+
+    const detalleId = idValido(detalle_id);
+    if (!detalleId) throw new ErrorDeServicio(400, "Indica qué producto se cambia (detalle_id)");
+
+    const productoId = idValido(producto_id);
+    if (!productoId) throw new ErrorDeServicio(400, "Indica por cuál producto se cambia (producto_id)");
+
+    let unidades;
+    if (cantidad !== undefined && cantidad !== null && cantidad !== "") {
+      unidades = aEntero(cantidad);
+      if (!(unidades >= 1 && unidades <= MAX_CANTIDAD)) {
+        throw new ErrorDeServicio(400, "La cantidad a cambiar debe ser un número entero mayor que cero");
+      }
+    }
+
+    if (typeof referencia !== "string" || !/^[A-Za-z0-9-]{8,36}$/.test(referencia)) {
+      throw new ErrorDeServicio(400, "La referencia del cambio no es válida");
+    }
+
+    // El producto nuevo se consulta aquí: así el precio sale siempre del catálogo
+    const producto = await obtenerProducto(productoId, req.headers.authorization);
+    if (producto.disponible === 0 || producto.disponible === false) {
+      throw new ErrorDeServicio(409, `El producto ${producto.nombre} está agotado`);
+    }
+    const precio = Number(producto.precio);
+    if (!Number.isSafeInteger(precio) || precio < 0) {
+      throw new ErrorDeServicio(
+        502,
+        `El producto ${producto.nombre} no tiene un precio en pesos enteros`,
+      );
+    }
+
+    const resultado = await ordenesModel.cambiarProducto(id, {
+      detalle_id: detalleId,
+      cantidad: unidades,
+      producto: { id: productoId, nombre: producto.nombre, precio },
+      referencia,
+      usuario_id: req.usuario.sub,
+      usuario_nombre: nombreDe(req.usuario),
+    });
+
+    res.json({
+      mensaje: resultado.reabierta
+        ? "Producto cambiado: el pedido volvió a preparación"
+        : "Producto cambiado",
+      orden_id: id,
+      ...resultado,
+    });
+  } catch (error) {
+    if (error instanceof ErrorDeServicio || error instanceof ordenesModel.CambioError) {
+      return res.status(error.status).json({ error: error.message });
+    }
+
+    console.error(error);
+
+    res.status(500).json({ error: "Error al cambiar el producto" });
   }
 });
 

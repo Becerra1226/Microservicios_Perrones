@@ -683,6 +683,190 @@ async function getCancelacionesDeUsuario({ usuario_id, desde, hasta, limite = 50
   return filas;
 }
 
+// =========================================
+// Cambiar un producto por otro en una orden YA PAGADA
+// =========================================
+// Lo llama el MS Facturación (que es quien maneja el dinero del cambio). En una transacción:
+//   - saca `cantidad` unidades de la línea original (la línea desaparece si eran todas);
+//   - agrega una línea nueva con el producto nuevo, en una tanda nueva (cocina la ve como algo
+//     nuevo por preparar);
+//   - recalcula los totales desde las líneas;
+//   - si la orden estaba LISTA o ENTREGADA vuelve a PENDIENTE (en preparación), igual que
+//     cuando se le agregan productos; sigue PAGADA;
+//   - deja el registro del cambio (con la misma `referencia` que guarda facturación).
+// Bloquea la fila de la orden, así que no se cruza con agregar, cancelar ni cobrar.
+// `producto` ya viene validado por el controlador: { id, nombre, precio } (precio en pesos).
+class CambioError extends Error {
+  constructor(status, mensaje) {
+    super(mensaje);
+    this.status = status;
+  }
+}
+
+async function cambiarProducto(
+  orden_id,
+  { detalle_id, cantidad, producto, referencia, usuario_id, usuario_nombre },
+) {
+  const conexion = await conection.getConnection();
+
+  try {
+    await conexion.beginTransaction();
+
+    const [ordenes] = await conexion.query(
+      "SELECT id, estado, estado_pago FROM ordenes WHERE id = ? FOR UPDATE",
+      [orden_id],
+    );
+
+    if (ordenes.length === 0) throw new CambioError(404, "Orden no encontrada");
+    const orden = ordenes[0];
+
+    if (orden.estado === "CANCELADA") {
+      throw new CambioError(409, "La orden está anulada o cancelada: no se puede cambiar un producto");
+    }
+    if (orden.estado_pago !== "PAGADA") {
+      throw new CambioError(
+        409,
+        "Solo se cambia un producto de una orden ya pagada; si no está pagada, cancela el producto y agrega el nuevo",
+      );
+    }
+
+    const [lineas] = await conexion.query(
+      "SELECT * FROM detalle_orden WHERE id = ? AND orden_id = ? FOR UPDATE",
+      [detalle_id, orden_id],
+    );
+    if (lineas.length === 0) throw new CambioError(404, "Ese producto no está en la orden");
+    const linea = lineas[0];
+
+    const cantidadLinea = Number(linea.cantidad);
+    const cambiar = cantidad === undefined ? cantidadLinea : cantidad;
+    if (!(cambiar >= 1 && cambiar <= cantidadLinea)) {
+      throw new CambioError(400, `La cantidad a cambiar debe estar entre 1 y ${cantidadLinea}`);
+    }
+    if (Number(linea.producto_id) === Number(producto.id)) {
+      throw new CambioError(400, "El producto nuevo es el mismo que ya tiene el pedido");
+    }
+
+    const precioAnterior = Number(linea.precio_unitario);
+    const [maxima] = await conexion.query(
+      "SELECT COALESCE(MAX(ronda), 0) AS ronda FROM detalle_orden WHERE orden_id = ?",
+      [orden_id],
+    );
+    const ronda = Number(maxima[0].ronda) + 1;
+
+    if (cambiar === cantidadLinea) {
+      await conexion.query("DELETE FROM detalle_orden WHERE id = ?", [linea.id]);
+    } else {
+      await conexion.query("UPDATE detalle_orden SET cantidad = ?, subtotal = ? WHERE id = ?", [
+        cantidadLinea - cambiar,
+        precioAnterior * (cantidadLinea - cambiar),
+        linea.id,
+      ]);
+    }
+
+    const [nueva] = await conexion.query(
+      `INSERT INTO detalle_orden
+         (orden_id, producto_id, nombre_producto, precio_unitario, cantidad, subtotal, ronda)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [orden_id, producto.id, producto.nombre, producto.precio, cambiar, producto.precio * cambiar, ronda],
+    );
+
+    // Los totales se recalculan siempre desde las líneas: nunca se desfasan.
+    // Al volver a PENDIENTE una orden entregada, su mesa se vuelve a ocupar: si otra orden ya
+    // la tomó, el índice único lo rechaza.
+    try {
+      await conexion.query(
+        `UPDATE ordenes
+         SET subtotal = (SELECT SUM(subtotal) FROM detalle_orden WHERE orden_id = ?),
+             total = (SELECT SUM(subtotal) FROM detalle_orden WHERE orden_id = ?),
+             estado = CASE WHEN estado IN ('LISTA', 'ENTREGADA') THEN 'PENDIENTE' ELSE estado END
+         WHERE id = ?`,
+        [orden_id, orden_id, orden_id],
+      );
+    } catch (error) {
+      if (esDuplicado(error)) {
+        throw new CambioError(
+          409,
+          "La mesa ya fue ocupada por otro pedido: no se puede devolver este pedido a preparación. Espera a que se libere",
+        );
+      }
+      throw error;
+    }
+
+    try {
+      await conexion.query(
+        `INSERT INTO cambios_producto
+           (referencia, orden_id, detalle_anterior_id, detalle_nuevo_id, producto_anterior_id,
+            nombre_anterior, precio_anterior, producto_nuevo_id, nombre_nuevo, precio_nuevo,
+            cantidad, estado_orden, usuario_id, usuario_nombre)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          referencia,
+          orden_id,
+          linea.id,
+          nueva.insertId,
+          linea.producto_id,
+          linea.nombre_producto,
+          precioAnterior,
+          producto.id,
+          producto.nombre,
+          producto.precio,
+          cambiar,
+          orden.estado,
+          usuario_id,
+          usuario_nombre,
+        ],
+      );
+    } catch (error) {
+      if (esDuplicado(error)) {
+        throw new CambioError(409, "Este cambio ya se había registrado");
+      }
+      throw error;
+    }
+
+    const [actual] = await conexion.query(
+      "SELECT subtotal, total, estado FROM ordenes WHERE id = ?",
+      [orden_id],
+    );
+
+    await conexion.commit();
+
+    return {
+      detalle_anterior_id: Number(linea.id),
+      detalle_nuevo_id: Number(nueva.insertId),
+      producto_anterior_id: Number(linea.producto_id),
+      nombre_anterior: linea.nombre_producto,
+      precio_anterior: precioAnterior,
+      producto_nuevo_id: Number(producto.id),
+      nombre_nuevo: producto.nombre,
+      precio_nuevo: producto.precio,
+      cantidad: cambiar,
+      diferencia: (producto.precio - precioAnterior) * cambiar,
+      estado_antes: orden.estado,
+      estado: actual[0].estado,
+      reabierta: actual[0].estado !== orden.estado,
+      subtotal: Number(actual[0].subtotal),
+      total: Number(actual[0].total),
+    };
+  } catch (error) {
+    try {
+      await conexion.rollback();
+    } catch (errorRollback) {
+      console.error("Error al deshacer la transacción", errorRollback);
+    }
+    throw error;
+  } finally {
+    conexion.release();
+  }
+}
+
+async function getCambiosDeOrden(orden_id) {
+  const [filas] = await conection.query(
+    "SELECT * FROM cambios_producto WHERE orden_id = ? ORDER BY id",
+    [orden_id],
+  );
+  return filas;
+}
+
 // Fecha de hoy (YYYY-MM-DD) en la zona horaria de la base de datos (Colombia)
 async function getFechaHoy(diasAtras = 0) {
   const [filas] = await conection.query(
@@ -726,8 +910,11 @@ module.exports = {
   getCancelacionesDeOrden,
   getCancelaciones,
   getCancelacionesDeUsuario,
+  cambiarProducto,
+  getCambiosDeOrden,
   getFechaHoy,
   CancelacionError,
+  CambioError,
   deleteOrden,
   esDuplicado,
   MesaOcupadaError,

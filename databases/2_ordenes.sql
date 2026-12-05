@@ -74,3 +74,29 @@ CREATE TABLE `cancelaciones` (
   KEY `idx_cancelacion_fecha` (`creada_en`),
   CONSTRAINT `fk_cancelacion_orden` FOREIGN KEY (`orden_id`) REFERENCES `ordenes` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- Registro de cada cambio de producto hecho sobre una orden ya pagada (lo pide el MS Facturacion,
+-- que guarda el lado del dinero con la misma `referencia`). Sirve para revisar y cuadrar.
+DROP TABLE IF EXISTS `cambios_producto`;
+CREATE TABLE `cambios_producto` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `referencia` varchar(36) NOT NULL,
+  `orden_id` bigint(20) NOT NULL,
+  `detalle_anterior_id` bigint(20) NOT NULL,
+  `detalle_nuevo_id` bigint(20) NOT NULL,
+  `producto_anterior_id` bigint(20) NOT NULL,
+  `nombre_anterior` varchar(255) NOT NULL,
+  `precio_anterior` decimal(10,2) NOT NULL,
+  `producto_nuevo_id` bigint(20) NOT NULL,
+  `nombre_nuevo` varchar(255) NOT NULL,
+  `precio_nuevo` decimal(10,2) NOT NULL,
+  `cantidad` int(11) NOT NULL,
+  `estado_orden` varchar(20) NOT NULL,
+  `usuario_id` bigint(20) NOT NULL,
+  `usuario_nombre` varchar(100) NOT NULL,
+  `creado_en` timestamp NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_cambio_producto_referencia` (`referencia`),
+  KEY `idx_cambio_producto_orden` (`orden_id`),
+  CONSTRAINT `fk_cambio_producto_orden` FOREIGN KEY (`orden_id`) REFERENCES `ordenes` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;

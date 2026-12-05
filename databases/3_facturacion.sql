@@ -84,3 +84,35 @@ CREATE TABLE `solicitudes` (
   KEY `idx_solicitud_usuario` (`solicitado_por_id`),
   CONSTRAINT `fk_solicitud_factura` FOREIGN KEY (`factura_id`) REFERENCES `facturas` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- Cambio de un producto por otro en una venta ya pagada. Lo hace el cajero al instante (queda el
+-- motivo para que el administrador lo revise). Si el producto nuevo cuesta mas, el excedente se
+-- cobra en el momento y cuenta como VENTA del turno donde se hizo el cambio; si cuesta menos, la
+-- diferencia se entrega al cliente en el momento y cuenta como DEVOLUCION de ese turno.
+-- La factura original no se toca (los turnos ya cerrados tampoco).
+DROP TABLE IF EXISTS `cambios`;
+CREATE TABLE `cambios` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `referencia` varchar(36) NOT NULL,
+  `factura_id` bigint(20) NOT NULL,
+  `orden_id` bigint(20) NOT NULL,
+  `turno_id` bigint(20) NOT NULL,
+  `usuario_id` bigint(20) NOT NULL,
+  `usuario_nombre` varchar(100) NOT NULL,
+  `motivo` varchar(255) NOT NULL,
+  `detalle` json NOT NULL,
+  `valor_excedente` decimal(12,2) NOT NULL DEFAULT 0.00,
+  `valor_devuelto` decimal(12,2) NOT NULL DEFAULT 0.00,
+  `metodo_pago` enum('EFECTIVO','TARJETA','TRANSFERENCIA') DEFAULT NULL,
+  `creado_en` timestamp NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_cambio_referencia` (`referencia`),
+  KEY `idx_cambio_factura` (`factura_id`),
+  KEY `idx_cambio_turno` (`turno_id`),
+  KEY `idx_cambio_usuario` (`usuario_id`),
+  KEY `idx_cambio_fecha` (`creado_en`),
+  CONSTRAINT `fk_cambio_factura` FOREIGN KEY (`factura_id`) REFERENCES `facturas` (`id`),
+  CONSTRAINT `chk_cambio_valores` CHECK (`valor_excedente` >= 0 AND `valor_devuelto` >= 0
+    AND (`valor_excedente` = 0 OR `valor_devuelto` = 0)
+    AND ((`valor_excedente` = 0 AND `valor_devuelto` = 0) OR `metodo_pago` IS NOT NULL))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;

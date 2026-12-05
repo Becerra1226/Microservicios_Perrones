@@ -145,13 +145,19 @@ La pantalla **Entregas** lista los pedidos ya pagados que faltan por entregar. A
 
 ### 6. Cerrar turno
 
-**Menú → Cerrar turno.** Es un formulario de cinco pasos:
+**Menú → Cerrar turno.** Es un formulario de siete pasos:
 
-1. **Cuenta el efectivo** de la caja con el panel de billetes y monedas. Se compara con lo esperado (base + ventas en efectivo, o solo las ventas si desmarcas "mi conteo incluye la base") y muestra si cuadra, sobra o falta.
-2. **¿Cuánto dejas en la caja?** Lo que quede se guarda y es lo que se espera al abrir el siguiente turno. El resto se retira.
-3. **Transferencias:** se anota el **valor de cada comprobante** (la foto queda en el celular del cajero). La suma se compara contra lo cobrado por transferencia, **solo por valor** (no por cantidad, porque un mismo pedido puede pagarse con dos transferencias). Un desplegable muestra las ventas por transferencia para encontrar la que falta. Los comprobantes no son obligatorios.
-4. **Datáfono (obligatorio):** se escribe el **total** que dice el papel del datáfono (0 si no hubo ventas con tarjeta) y se compara contra lo cobrado con tarjeta en el sistema. Sin este dato no se puede cerrar el turno.
-5. **Notas** opcionales.
+1. **Gastos y devoluciones del turno.** Aquí aparecen los **gastos** anotados (motivo, valor y método: efectivo, tarjeta o transferencia; se pueden agregar más en este mismo paso), las devoluciones que ya se entregaron en el turno (salen como gasto) y las **devoluciones aprobadas por entregar**. Por cada una se responde: **"Ya la devolví"** (queda registrada en este turno y baja el efectivo esperado) o **"Aún no"** (el dinero queda **apartado en la caja** y lo entrega el cajero del siguiente turno). No se puede cerrar sin responder cada una.
+2. **Cuenta el efectivo** de la caja con el panel de billetes y monedas. Se compara con lo esperado (base + ventas en efectivo − devoluciones y gastos en efectivo, o sin la base si desmarcas "mi conteo incluye la base") y muestra si cuadra, sobra o falta.
+3. **¿Cuánto dejas en la caja?** Lo que quede se guarda y es lo que se espera al abrir el siguiente turno. El resto se retira. La sugerencia es la base más lo apartado para devoluciones por entregar; si dejas menos de lo apartado, avisa (no bloquea).
+4. **Transferencias:** se anota el **valor de cada comprobante** (la foto queda en el celular del cajero). La suma se compara contra lo cobrado por transferencia, **solo por valor** (no por cantidad, porque un mismo pedido puede pagarse con dos transferencias). Un desplegable muestra las ventas por transferencia para encontrar la que falta. Los comprobantes no son obligatorios.
+5. **Datáfono (obligatorio):** se escribe el **total** que dice el papel del datáfono (0 si no hubo ventas con tarjeta) y se compara contra lo cobrado con tarjeta en el sistema. Sin este dato no se puede cerrar el turno.
+6. **Cancelaciones y devoluciones del turno** (para revisar): los pedidos y productos cancelados con su motivo y las devoluciones de dinero a clientes.
+7. **Notas** opcionales.
+
+**El cierre se puede ir adelantando.** Lo que el cajero lleva contado y escrito se guarda solo **en el servidor, ligado al turno**: puede salir del cierre, seguir atendiendo y volver más tarde (incluso desde otro equipo) sin empezar de nuevo; en *Mi turno y ventas* aparece "Tienes un cierre empezado". Mientras el formulario está abierto, el cuadre se actualiza cada 15 segundos: si entra una venta nueva cambian los totales esperados pero lo escrito se conserva. El avance se borra al cerrar el turno ("Empezar de nuevo" también lo descarta).
+
+**Gastos del turno.** Cuando sale un imprevisto y toca sacar dinero de la caja, se anota en **Menú → Gastos del turno** en el momento (motivo, valor y método de pago). Al cerrar ya están listos en el paso 1. Solo los gastos en **efectivo** bajan el efectivo esperado; los de tarjeta o transferencia quedan anotados.
 
 Al terminar aparece el resumen del cierre, resaltando cuánto queda en la caja para el siguiente turno. Una diferencia en cualquier cuadre **no bloquea** el cierre: queda registrada para quien revise.
 
@@ -194,7 +200,8 @@ Todas las rutas (menos el inicio de sesión) exigen un token válido. Hay dos ro
 | Cancelar un producto o pedido sin cobrar (con motivo) | Sí | Sí |
 | Pedir anulación, devolución o cambio de método sobre ventas que cobró él | Sí | Sí |
 | Aprobar o rechazar solicitudes, ver el historial de cancelaciones | No | Sí |
-| Abrir / cerrar su propio turno, anotar comprobantes | Sí | Sí |
+| Abrir / cerrar su propio turno, anotar comprobantes y gastos | Sí | Sí |
+| Entregar una devolución aprobada (con turno abierto, aunque la haya pedido otro cajero) | Sí | Sí |
 | Ver sus propias ventas (turno, día y turnos pasados) | Sí | Sí |
 | Crear, editar o borrar productos | No | Sí |
 | Gestionar usuarios | No | Sí |
@@ -241,7 +248,9 @@ Un administrador no puede borrarse a sí mismo ni quitarse el rol de ADMIN (así
 * El cierre guarda una "foto" de todas las cifras (ventas por método, esperado, contado, diferencia, lo que se dejó y se retiró, comprobantes y total del datáfono), así el historial no cambia aunque después se edite algo.
 * El cierre se hace una sola vez: si dos cierres llegan a la vez, solo uno gana.
 * No se cierra un turno si hay pedidos abiertos de cualquiera (`409` con `codigo: "PEDIDOS_ABIERTOS"` y la lista). Pedido abierto = no cancelado y no (entregado y pagado).
-* Efectivo esperado = ventas en efectivo (+ la base, si el conteo la incluye) − efectivo devuelto a clientes en el turno.
+* Efectivo esperado = ventas en efectivo (+ la base, si el conteo la incluye) − efectivo devuelto a clientes − gastos en efectivo del turno. Los gastos con tarjeta o transferencia no cambian la caja.
+* Una devolución aprobada y sin entregar **no baja** el esperado: el dinero sigue en la caja, apartado. Se resta en el turno donde un cajero confirma que la entregó (cualquier cajero con turno abierto puede hacerlo) y ahí cuenta como gasto de ese turno. La foto del cierre guarda cuánto quedó apartado (`devoluciones_apartadas`).
+* El avance del cierre (`borrador_cierre`) queda en el turno y se borra al cerrarlo. La foto guarda también los gastos por método y cuántos fueron.
 * El total del datáfono es obligatorio para cerrar. Los comprobantes y las notas no.
 
 ---
@@ -289,6 +298,7 @@ Categorías válidas: `Perros`, `Perras`, `Desgranados/Salchipapa`, `Bebidas`, `
 | `POST /ordenes/:id/cancelar-producto` | Con sesión | Cancelar un producto de un pedido sin pagar, aunque esté entregado. Body `{detalle_id, cantidad?, motivo}` (sin cantidad = todas). Si no queda nada, el pedido queda cancelado. 409 si el pedido está pagado. |
 | `POST /ordenes/:id/anular` | ADMIN | Lo usa facturación al aprobar una anulación: deja el pedido `CANCELADA` y `PAGADA`. Repetirlo es inofensivo. |
 | `GET /ordenes/abiertas` | Con sesión | Pedidos abiertos de todos los cajeros (los que impiden cerrar el turno). |
+| `GET /cancelaciones/turno?desde=&hasta=&usuario_id=` | Con sesión | Cancelaciones de un cajero entre dos momentos (la ventana de su turno; fechas ISO). Un cajero solo ve las suyas. Lo usa turnos. |
 | `GET /cancelaciones?desde=&hasta=&orden_id=&tipo=` | ADMIN | Cancelaciones con motivo, quién y valor (por defecto, últimos 30 días). `tipo`: `ORDEN` o `PRODUCTO`. |
 | `PATCH /ordenes/:id/pago` | Con sesión | Lo usa facturación para marcar pagada (`{estado_pago, subtotal}`). |
 
@@ -303,7 +313,8 @@ Categorías válidas: `Perros`, `Perras`, `Desgranados/Salchipapa`, `Bebidas`, `
 | `GET /solicitudes?estado=&turno_id=&factura_id=&por_devolver=1` | Con sesión | El ADMIN ve todas; un cajero, las suyas. |
 | `POST /solicitudes/:id/aprobar` | ADMIN | Body `{valor_devolver?, nota?}`. Una anulación deja la factura `ANULADA` y el pedido cancelado. |
 | `POST /solicitudes/:id/rechazar` | ADMIN | Body `{nota}` obligatoria. |
-| `POST /solicitudes/:id/devolver` | Quien la pidió o ADMIN | Confirma que se devolvió el dinero. Body `{metodo_devolucion}`; necesita turno abierto. |
+| `GET /solicitudes/por-entregar` | Con sesión | `{cantidad, total, lista}`: devoluciones aprobadas sin entregar, de cualquier cajero (ese dinero queda apartado en la caja). |
+| `POST /solicitudes/:id/devolver` | Con turno abierto | Confirma que se devolvió el dinero (puede ser otro cajero distinto del que la pidió). Body `{metodo_devolucion}`. |
 | `GET /reportes/resumen?desde=&hasta=` | ADMIN | Ventas por rango (AAAA-MM-DD, máximo 366 días; sin fechas = hoy). |
 | `GET /reportes/turno/:id` | Dueño del turno o ADMIN | Ventas de un turno (un cajero solo ve lo que cobró él). |
 | `GET /reportes/mis-ventas` | Con sesión | Lo que cobró hoy quien consulta. |
@@ -315,15 +326,19 @@ Los reportes devuelven: `facturas`, `subtotal`, `propinas`, `total`, `por_metodo
 | Método y ruta | Quién | Descripción |
 |---|---|---|
 | `GET /turnos/actual` | Con sesión | Mi turno abierto (o `null`). Lo usa facturación. |
-| `GET /turnos/actual/cuadre` | Con sesión | Ventas del turno + efectivo esperado con y sin base + comprobantes. |
+| `GET /turnos/actual/cuadre` | Con sesión | Ventas del turno + efectivo esperado (con y sin base, ya sin devoluciones ni gastos en efectivo) + comprobantes, gastos, devoluciones por entregar y avance guardado. |
 | `GET /turnos/apertura` | Con sesión | Cuánto debería haber al abrir (lo que dejó el último cierre). |
 | `GET /turnos/pedidos-abiertos` | Con sesión | `{total, pedidos}`: los pedidos abiertos que impiden cerrar. |
 | `POST /turnos/abrir` | Con sesión | Body `{base_efectivo y/o conteo, nota?}`. 409 si ya tienes un turno abierto; 400 `NOTA_REQUERIDA` si la base no coincide y no hay nota. |
 | `POST /turnos/cerrar` | Con sesión | Body `{conteo, incluye_base, deja_en_caja, datafono_total, notas?}`. `deja_en_caja` y `datafono_total` son obligatorios. 409 `PEDIDOS_ABIERTOS` si hay pedidos abiertos. |
+| `GET/POST /turnos/actual/gastos` | Con sesión | Ver o anotar un gasto del turno (`{motivo, valor, metodo_pago?}`, efectivo por defecto). Devuelve `{cantidad, total, por_metodo, lista}`. |
+| `DELETE /turnos/actual/gastos/:id` | Con sesión | Quitar un gasto. |
+| `GET/PUT/DELETE /turnos/actual/borrador` | Con sesión | Ver, guardar (`{datos}`) o descartar el avance del cierre. |
+| `GET /turnos/actual/cancelaciones` | Con sesión | Pedidos y productos que cancelé en mi turno, con su motivo. |
 | `GET/POST /turnos/actual/comprobantes` | Con sesión | Ver o anotar un comprobante (`{valor}`). |
 | `DELETE /turnos/actual/comprobantes/:id` | Con sesión | Quitar uno. |
 | `GET /turnos/mios` | Con sesión | Mis últimos turnos. |
-| `GET /turnos/:id`, `GET /turnos/:id/comprobantes` | Dueño o ADMIN | Un turno y sus comprobantes. |
+| `GET /turnos/:id`, `GET /turnos/:id/comprobantes`, `/gastos`, `/cancelaciones` | Dueño o ADMIN | Un turno, sus comprobantes, sus gastos y sus cancelaciones. |
 | `GET /turnos?desde=&hasta=&estado=` | ADMIN | Historial. |
 | `POST /turnos/:id/cerrar` | ADMIN | Cerrar el turno de otro cajero (mismo body que cerrar). |
 
@@ -347,6 +362,7 @@ Si ya tienes datos, aplica solo las migraciones que falten, en orden, de `databa
 | 006 | `turnos.datafono_total` |
 | 007 | Anulaciones y devoluciones: `facturas.estado`, tabla `facturacion.solicitudes` y columnas de devoluciones en `turnos`. Se puede repetir sin problema. |
 | 008 | Tabla `ordenes.cancelaciones` (motivo de cada cancelación). Se puede repetir sin problema. |
+| 009 | Gastos del turno (tabla `turnos.gastos`), foto de gastos y devoluciones apartadas en `turnos`, y `borrador_cierre` (cierre guardado). Se puede repetir sin problema. |
 
 Cómo aplicar una migración en la base que está corriendo en Docker:
 

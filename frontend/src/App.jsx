@@ -18,6 +18,9 @@ import Admin from "./components/admin/Admin";
 import MenuLateral from "./components/MenuLateral";
 import TurnoProvider from "./context/TurnoProvider";
 import { ShieldCheck } from "lucide-react";
+import { obtenerToken } from "./API/http";
+import { renovarSesion, cerrarSesionEnServidor } from "./API/usuariosApi";
+import { debeRenovar, INTERVALO_REVISION_MS } from "./utils/sesion";
 
 // Lee el rol de la sesión. Si la sesión se guardó antes de que el login
 // devolviera el rol, lo sacamos del propio token (JWT) para no depender de eso.
@@ -63,6 +66,34 @@ function App() {
     return () => window.removeEventListener("sesion-expirada", alExpirarSesion);
   }, []);
 
+  // Sesión corta: el token dura 15 minutos y se renueva solo mientras la app está en uso.
+  // Se revisa cada minuto y al volver a la pestaña (por si el equipo estuvo dormido).
+  const haySesion = Boolean(usuarioLogueado);
+  useEffect(() => {
+    if (!haySesion) return undefined;
+
+    const revisar = () => {
+      if (document.visibilityState === "visible" && debeRenovar(obtenerToken())) {
+        renovarSesion();
+      }
+    };
+    const alRenovar = (evento) => setUsuarioLogueado(evento.detail);
+
+    revisar();
+    const temporizador = setInterval(() => {
+      if (debeRenovar(obtenerToken())) renovarSesion();
+    }, INTERVALO_REVISION_MS);
+    document.addEventListener("visibilitychange", revisar);
+    window.addEventListener("focus", revisar);
+    window.addEventListener("sesion-renovada", alRenovar);
+    return () => {
+      clearInterval(temporizador);
+      document.removeEventListener("visibilitychange", revisar);
+      window.removeEventListener("focus", revisar);
+      window.removeEventListener("sesion-renovada", alRenovar);
+    };
+  }, [haySesion]);
+
   const manejarLogin = (datosUsuario) => {
     setUsuarioLogueado(datosUsuario);
     setAvisoSesion("");
@@ -70,6 +101,7 @@ function App() {
   };
 
   const manejarLogout = () => {
+    cerrarSesionEnServidor();
     setUsuarioLogueado(null);
     localStorage.removeItem("usuario_perrones");
   };

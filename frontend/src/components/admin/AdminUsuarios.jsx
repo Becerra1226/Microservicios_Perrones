@@ -1,10 +1,11 @@
 import { useState, useEffect, useCallback } from "react";
-import { Loader2, Plus, Pencil, Trash2 } from "lucide-react";
+import { Loader2, Plus, Pencil, Trash2, LockOpen } from "lucide-react";
 import {
   listarUsuarios,
   crearUsuario,
   actualizarUsuario,
   eliminarUsuario,
+  desbloquearUsuario,
 } from "../../API/usuariosApi";
 import { obtenerUsuarioSesion } from "../../API/http";
 import { mensajeDe } from "../../utils/formato";
@@ -104,6 +105,17 @@ function AdminUsuarios() {
     }
   };
 
+  // Quita el bloqueo por intentos fallidos; no necesita confirmación (no pierde nada)
+  const desbloquear = async (usuario) => {
+    setError("");
+    try {
+      await desbloquearUsuario(usuario.id);
+      await cargar();
+    } catch (err) {
+      setError(mensajeDe(err));
+    }
+  };
+
   const borrar = async () => {
     if (guardando) return;
     setGuardando(true);
@@ -169,6 +181,14 @@ function AdminUsuarios() {
                         Tú
                       </span>
                     )}
+                    {u.bloqueado_segundos > 0 && (
+                      <span
+                        title="Demasiados intentos fallidos de contraseña"
+                        className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-700"
+                      >
+                        Bloqueado · {Math.ceil(u.bloqueado_segundos / 60)} min
+                      </span>
+                    )}
                   </td>
                   <td className="px-4 py-3">{u.correo}</td>
                   <td className="px-4 py-3">{u.telefono}</td>
@@ -185,6 +205,15 @@ function AdminUsuarios() {
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex justify-end gap-1">
+                      {u.bloqueado_segundos > 0 && (
+                        <button
+                          onClick={() => desbloquear(u)}
+                          title="Desbloquear"
+                          className="cursor-pointer rounded-lg p-2 text-amber-600 hover:bg-amber-50 hover:text-amber-800"
+                        >
+                          <LockOpen className="h-4 w-4" />
+                        </button>
+                      )}
                       <button
                         onClick={() => abrirFormulario(u)}
                         title="Editar"

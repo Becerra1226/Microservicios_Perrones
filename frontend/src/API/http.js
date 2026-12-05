@@ -38,6 +38,11 @@ export const crearCliente = (baseURL) => {
   return cliente;
 };
 
+// Guarda los datos del usuario con sesión (al iniciar sesión o al renovar el token)
+export const guardarUsuarioSesion = (usuario) => {
+  localStorage.setItem(CLAVE_SESION, JSON.stringify(usuario));
+};
+
 // Los datos del usuario con sesión (nombre, rol...), o null si no hay sesión
 export const obtenerUsuarioSesion = () => {
   try {

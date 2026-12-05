@@ -7,6 +7,7 @@ import {
   rechazarSolicitud,
 } from "../../API/facturacionApi";
 import { obtenerCancelaciones } from "../../API/ordenesApi";
+import CambiosProducto from "./CambiosProducto";
 import { MIN_MOTIVO, MAX_MOTIVO } from "../ModalMotivo";
 import { nombreDeMetodo } from "../../utils/metodosPago";
 import { salioDeCocina, totalPerdido } from "../../utils/cancelaciones";
@@ -407,6 +408,7 @@ const PESTANAS = [
   { clave: "pendientes", texto: "Por aprobar" },
   { clave: "historial", texto: "Historial" },
   { clave: "cancelaciones", texto: "Cancelaciones y motivos" },
+  { clave: "cambios", texto: "Cambios de producto" },
 ];
 
 // Panel del administrador: aprobar o rechazar lo que piden los cajeros y revisar por qué se cancela
@@ -445,6 +447,7 @@ function AdminAnulaciones() {
       {pestana === "pendientes" && <Solicitudes key={`p${version}`} estado="PENDIENTE" />}
       {pestana === "historial" && <Solicitudes key={`h${version}`} estado="" />}
       {pestana === "cancelaciones" && <Cancelaciones key={`c${version}`} />}
+      {pestana === "cambios" && <CambiosProducto key={`x${version}`} />}
     </div>
   );
 }

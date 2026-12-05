@@ -119,6 +119,30 @@ export const confirmarDevolucion = async (id, metodo_devolucion) => {
   }
 };
 
+// Cambia un producto de una venta ya pagada por otro. El cajero lo hace al instante: el pedido
+// vuelve a preparación, y el excedente se cobra o la diferencia se entrega en su turno.
+// cuerpo: { detalle_id, producto_id, cantidad?, motivo, metodo_pago?, referencia? }
+// referencia: la genera la pantalla; si el mismo cambio llega dos veces, solo se registra uno.
+export const cambiarProducto = async (facturaId, cuerpo) => {
+  try {
+    const response = await apiFacturacion.post(`/facturas/${facturaId}/cambio-producto`, cuerpo);
+    return response.data;
+  } catch (error) {
+    throw errorDeApi(error, "No se pudo cambiar el producto");
+  }
+};
+
+// Cambios de producto. filtros: { desde, hasta, turno_id, factura_id }. El ADMIN ve todos; un cajero, los suyos.
+// Devuelve { cantidad, excedente, devuelto, lista }
+export const listarCambios = async (filtros = {}) => {
+  try {
+    const response = await apiFacturacion.get("/cambios", { params: filtros });
+    return response.data;
+  } catch (error) {
+    throw errorDeApi(error, "No se pudieron consultar los cambios de producto");
+  }
+};
+
 // Lo que cobró hoy quien tiene la sesión abierta
 export const obtenerMisVentas = async () => {
   try {

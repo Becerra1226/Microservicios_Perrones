@@ -65,7 +65,7 @@ function Filtro({ activo, onClick, icono: Icono, nombre, total, detalle }) {
 //   resumen: lo que devuelve el servicio de facturación
 //   verSubtotal: agrega la columna del subtotal (productos sin propina)
 //   guiaDeCuadre: debajo del filtro de transferencia/tarjeta recuerda cuánto debería tener el cajero
-//   puedeSolicitar: agrega el botón "Anular / devolver" a cada venta (el cajero pide, el admin aprueba)
+//   puedeSolicitar: agrega el botón "Corregir" a cada venta (cambiar un producto, anular, devolver...)
 //   onCambio: se llama cuando se envía una solicitud, para que la pantalla recargue sus datos
 function ResumenDeVentas({ resumen, verSubtotal = false, guiaDeCuadre = false, puedeSolicitar = false, onCambio }) {
   const [metodo, setMetodo] = useState(null); // null = todas
@@ -79,7 +79,14 @@ function ResumenDeVentas({ resumen, verSubtotal = false, guiaDeCuadre = false, p
   const recortada = resumen.facturas > resumen.lista.length;
   const porMetodo = resumen.por_metodo;
 
-  const sumaVisible = filas.reduce((suma, f) => suma + (metodo ? f.valorDelMetodo : f.total), 0);
+  // El excedente que se cobró en un cambio de producto es plata de este resumen: va como una fila más
+  const extras = (resumen.cambios?.lista || []).filter(
+    (c) => c.valor_excedente > 0 && (!metodo || c.metodo_pago === metodo),
+  );
+
+  const sumaVisible =
+    filas.reduce((suma, f) => suma + (metodo ? f.valorDelMetodo : f.total), 0) +
+    extras.reduce((suma, c) => suma + c.valor_excedente, 0);
 
   return (
     <div className="space-y-4">
@@ -108,6 +115,24 @@ function ResumenDeVentas({ resumen, verSubtotal = false, guiaDeCuadre = false, p
               {pendientes === 1 ? "solicitud pendiente" : "solicitudes pendientes"} de aprobación.
             </>
           )}
+        </p>
+      )}
+
+      {resumen.cambios?.cantidad > 0 && (
+        <p className="rounded-xl border border-sky-200 bg-sky-50 p-3 text-sm text-sky-900">
+          {resumen.cambios.cantidad === 1 ? "Hubo 1 cambio de producto" : `Hubo ${resumen.cambios.cantidad} cambios de producto`}
+          {resumen.cambios.excedente > 0 && (
+            <>
+              : se cobró <span className="font-bold">{formatoPesos(resumen.cambios.excedente)}</span> de diferencia
+            </>
+          )}
+          {resumen.cambios.devuelto > 0 && (
+            <>
+              {resumen.cambios.excedente > 0 ? " y se" : ": se"} entregó{" "}
+              <span className="font-bold">{formatoPesos(resumen.cambios.devuelto)}</span>
+            </>
+          )}
+          . Ya está incluido en los totales y en el cuadre.
         </p>
       )}
 
@@ -174,7 +199,7 @@ function ResumenDeVentas({ resumen, verSubtotal = false, guiaDeCuadre = false, p
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {filas.length === 0 && (
+            {filas.length === 0 && extras.length === 0 && (
               <tr>
                 <td colSpan={(verSubtotal ? 6 : 5) + (puedeSolicitar ? 1 : 0)} className="px-4 py-10 text-center text-slate-400">
                   <Receipt className="mx-auto mb-2 h-8 w-8 opacity-30" />
@@ -191,6 +216,9 @@ function ResumenDeVentas({ resumen, verSubtotal = false, guiaDeCuadre = false, p
                   <div className="mt-1 flex flex-wrap gap-1">
                     {f.estado === "ANULADA" && (
                       <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs font-bold text-red-700">ANULADA</span>
+                    )}
+                    {(f.cambios || []).length > 0 && (
+                      <span className="rounded-full bg-sky-100 px-2 py-0.5 text-xs font-semibold text-sky-800">Con cambio</span>
                     )}
                     {(f.solicitudes || []).map((s) => {
                       const etiqueta = etiquetaDeSolicitud(s);
@@ -234,15 +262,41 @@ function ResumenDeVentas({ resumen, verSubtotal = false, guiaDeCuadre = false, p
                         onClick={() => setSolicitando(f)}
                         className="cursor-pointer rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
                       >
-                        Anular / devolver
+                        Corregir
                       </button>
                     )}
                   </td>
                 )}
               </tr>
             ))}
+            {extras.map((c) => (
+              <tr key={`cambio-${c.id}`}>
+                <td className="px-4 py-3 font-semibold">
+                  {c.factura_codigo}
+                  <div className="mt-1">
+                    <span className="rounded-full bg-sky-100 px-2 py-0.5 text-xs font-semibold text-sky-800">Cambio de producto</span>
+                  </div>
+                </td>
+                <td className="px-4 py-3 text-slate-600">{fechaHora(c.creado_en)}</td>
+                <td className="px-4 py-3">
+                  <span
+                    className={`rounded-full border px-2 py-0.5 text-xs ${
+                      metodo === c.metodo_pago
+                        ? "border-slate-900 bg-slate-900 font-semibold text-white"
+                        : "border-slate-200 bg-slate-50 text-slate-600"
+                    }`}
+                  >
+                    {nombreDeMetodo(c.metodo_pago)} {formatoPesos(c.valor_excedente)}
+                  </span>
+                </td>
+                {verSubtotal && <td className="px-4 py-3 text-right">{formatoPesos(c.valor_excedente)}</td>}
+                <td className="px-4 py-3 text-right text-slate-300">—</td>
+                <td className="px-4 py-3 text-right font-bold">{formatoPesos(c.valor_excedente)}</td>
+                {puedeSolicitar && <td />}
+              </tr>
+            ))}
           </tbody>
-          {filas.length > 0 && (
+          {(filas.length > 0 || extras.length > 0) && (
             <tfoot className="border-t border-slate-200 bg-slate-50 text-sm font-bold">
               <tr>
                 <td className="px-4 py-3" colSpan={verSubtotal ? 4 : 3}>

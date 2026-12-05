@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
-import { PackageCheck, Loader2, RefreshCw, Inbox, Clock, Ban } from "lucide-react";
+import { PackageCheck, Loader2, RefreshCw, Inbox, Clock, Ban, ArrowRightLeft } from "lucide-react";
 import ModalCancelarProducto from "./ModalCancelarProducto";
+import ModalCambiarProducto from "./ModalCambiarProducto";
 import {
   obtenerOrdenes,
   obtenerOrden,
@@ -29,6 +30,7 @@ function Entregas() {
   const [confirmandoId, setConfirmandoId] = useState(null);
   const [entregandoId, setEntregandoId] = useState(null);
   const [aCancelar, setACancelar] = useState(null); // { orden, linea } del producto que se quiere devolver
+  const [aCambiar, setACambiar] = useState(null); // { orden, linea } del producto que se quiere cambiar por otro
   const [aviso, setAviso] = useState("");
   const [ahora, setAhora] = useState(() => Date.now());
 
@@ -206,6 +208,15 @@ function Entregas() {
                         <span className="flex-1">{linea.nombre_producto}</span>
                         <button
                           type="button"
+                          onClick={() => setACambiar({ orden: pedido, linea })}
+                          title="Cambiar este producto por otro"
+                          aria-label={`Cambiar ${linea.nombre_producto}`}
+                          className="cursor-pointer rounded-md p-1 text-slate-500 hover:bg-slate-100"
+                        >
+                          <ArrowRightLeft className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => setACancelar({ orden: pedido, linea })}
                           title="Devolver este producto (pide aprobación del administrador)"
                           aria-label={`Devolver ${linea.nombre_producto}`}
@@ -257,6 +268,21 @@ function Entregas() {
             );
           })}
         </div>
+      )}
+
+      {aCambiar && (
+        <ModalCambiarProducto
+          orden={aCambiar.orden}
+          linea={aCambiar.linea}
+          onHecho={(mensaje) => {
+            setAviso(mensaje);
+            setError("");
+            // El pedido cambió: su detalle guardado ya no sirve
+            detalles.current.delete(aCambiar.orden.id);
+            cargarPedidos();
+          }}
+          onCerrar={() => setACambiar(null)}
+        />
       )}
 
       {aCancelar && (

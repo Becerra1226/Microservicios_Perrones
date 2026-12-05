@@ -4,6 +4,7 @@ export const TIPOS_SOLICITUD = {
   ANULACION: "Anulación de la venta",
   CAMBIO_METODO: "Cambio de método de pago",
   DEVOLUCION_PARCIAL: "Devolución de producto",
+  CAMBIO_PRODUCTO: "Cambio de producto",
 };
 
 export const ESTADOS_SOLICITUD = {

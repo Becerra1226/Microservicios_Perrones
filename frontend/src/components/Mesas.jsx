@@ -11,10 +11,12 @@ import {
   Bell,
   Undo2,
   Clock,
+  ArrowRightLeft,
 } from "lucide-react";
 import { obtenerMesas, obtenerMesa, cambiarEstado, cancelarPedido } from "../API/ordenesApi";
 import ModalMotivo from "./ModalMotivo";
 import ModalCancelarProducto from "./ModalCancelarProducto";
+import ModalCambiarProducto from "./ModalCambiarProducto";
 import { leerIntento, borrarIntento } from "../utils/ventaEnCurso";
 import { leerNotas, limpiarNotasViejas } from "../utils/notasPedido";
 
@@ -88,6 +90,7 @@ function Mesas() {
   const [trabajando, setTrabajando] = useState(false);
   const [confirmandoCancelar, setConfirmandoCancelar] = useState(false); // ventana "cancelar pedido" abierta
   const [lineaACancelar, setLineaACancelar] = useState(null); // línea cuyo producto se quiere cancelar
+  const [lineaACambiar, setLineaACambiar] = useState(null); // línea cuyo producto se cambia por otro (pedido ya pagado)
   const [aviso, setAviso] = useState(""); // resultado de la última cancelación
 
   // Para que una respuesta tardía no pise el panel de otra mesa
@@ -414,6 +417,18 @@ function Mesas() {
                                 </span>
                                 <span className="flex items-center gap-2 text-slate-500">
                                   {formatoPesos(linea.subtotal)}
+                                  {orden.estado_pago === "PAGADA" && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setLineaACambiar(linea)}
+                                      disabled={trabajando}
+                                      title="Cambiar este producto por otro"
+                                      aria-label={`Cambiar ${linea.nombre_producto}`}
+                                      className="cursor-pointer rounded-md p-1 text-slate-500 hover:bg-slate-100 disabled:opacity-50"
+                                    >
+                                      <ArrowRightLeft className="h-4 w-4" />
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     onClick={() => setLineaACancelar(linea)}
@@ -572,6 +587,18 @@ function Mesas() {
           placeholder="Por ejemplo: el cliente se fue sin pedir"
           onConfirmar={cancelar}
           onCerrar={() => setConfirmandoCancelar(false)}
+        />
+      )}
+
+      {lineaACambiar && orden && (
+        <ModalCambiarProducto
+          orden={orden}
+          linea={lineaACambiar}
+          onHecho={async (mensaje) => {
+            setAviso(mensaje);
+            await refrescar();
+          }}
+          onCerrar={() => setLineaACambiar(null)}
         />
       )}
 

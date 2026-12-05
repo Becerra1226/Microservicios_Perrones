@@ -7,6 +7,8 @@
   Opciones:
       -Correo      usuario con el que inicia sesion (por defecto admin@perrones.local)
       -Password    contrasena (si no la pasas, te la pide)
+      -ClaveInterna  la INTERNAL_KEY del sistema (si no la pasas, la lee de .env en la carpeta del proyecto;
+                   sin ella se omite la prueba que llama directo a ordenes)
       -Limpiar     al terminar borra de la base de datos lo que creo la prueba
       -ResolverPedidosAbiertos  si ya hay pedidos abiertos que NO son de la prueba, en vez de parar los deja en orden
                    al empezar: los pagados se marcan ENTREGADOS y los no pagados se CANCELAN con el motivo
@@ -25,6 +27,7 @@
 param(
   [string]$Correo = "admin@perrones.local",
   [string]$Password = "",
+  [string]$ClaveInterna = "",
   [string]$UsuariosUrl = "http://localhost:3003",
   [string]$ProductosUrl = "http://localhost:3001",
   [string]$OrdenesUrl = "http://localhost:3002",
@@ -36,6 +39,17 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+# La clave interna (INTERNAL_KEY) la comparten facturacion y ordenes. Esta prueba la necesita para
+# llamar directo a ordenes como lo hace facturacion; si no se pasa, se busca en el .env del proyecto.
+if (-not $ClaveInterna) {
+  $archivoEnv = Join-Path $PSScriptRoot "..\.env"
+  if (Test-Path $archivoEnv) {
+    $lineaClave = Get-Content $archivoEnv | Where-Object { $_ -match '^\s*INTERNAL_KEY\s*=' } | Select-Object -First 1
+    if ($lineaClave) { $ClaveInterna = (($lineaClave -replace '^\s*INTERNAL_KEY\s*=', '').Trim()).Trim('"') }
+  }
+}
+
 $script:pasan = 0
 $script:fallan = 0
 $script:ordenesCreadas = @()
@@ -56,10 +70,11 @@ function Check($nombre, $condicion, $detalle) {
 function Titulo($texto) { Write-Host ""; Write-Host $texto -ForegroundColor Cyan }
 
 # Llama a la API y devuelve @{ Status; Data; Text } sin lanzar error en 4xx/5xx
-function Invoke-Api($Method, $Url, $Body, $Token, $Key) {
+function Invoke-Api($Method, $Url, $Body, $Token, $Key, $Clave = $null) {
   $headers = @{}
   if ($Token) { $headers["Authorization"] = "Bearer $Token" }
   if ($Key) { $headers["Idempotency-Key"] = $Key }
+  if ($Clave) { $headers["X-Clave-Interna"] = $Clave }
   $params = @{ Method = $Method; Uri = $Url; Headers = $headers; UseBasicParsing = $true }
   if ($null -ne $Body) {
     $json = ConvertTo-Json -InputObject $Body -Depth 6 -Compress
@@ -247,6 +262,14 @@ Titulo "1. Seguridad: sin token no se entra"
 Check "GET /ordenes sin token -> 401" ((Invoke-Api "GET" "$OrdenesUrl/ordenes" $null $null $null).Status -eq 401)
 Check "GET /facturas sin token -> 401" ((Invoke-Api "GET" "$FacturacionUrl/facturas" $null $null $null).Status -eq 401)
 
+# Las acciones que mueven dinero o estados en ordenes solo las puede pedir facturacion (clave
+# interna): ni con un token valido de ADMIN se pueden llamar directo. Ordenes inexistentes a
+# proposito: si el permiso fallara, daria 404 en vez de 403 y no se danya nada real.
+Check "ADMIN: marcar un pedido como pagado directo en ordenes (sin clave interna) -> 403" ((Invoke-Api "PATCH" "$OrdenesUrl/ordenes/99999999/pago" @{ estado_pago = "PAGADA" } $token $null).Status -eq 403)
+Check "ADMIN: cambiar un producto directo en ordenes (sin clave interna) -> 403" ((Invoke-Api "POST" "$OrdenesUrl/ordenes/99999999/cambiar-producto" @{ detalle_id = 1; producto_id = 1; referencia = "prueba-sin-clave-1" } $token $null).Status -eq 403)
+Check "ADMIN: anular un pedido directo en ordenes (sin clave interna) -> 403" ((Invoke-Api "POST" "$OrdenesUrl/ordenes/99999999/anular" @{} $token $null).Status -eq 403)
+Check "clave interna equivocada -> 403" ((Invoke-Api "PATCH" "$OrdenesUrl/ordenes/99999999/pago" @{ estado_pago = "PAGADA" } $token $null "clave-equivocada").Status -eq 403)
+
 Titulo "2. Crear orden"
 $o = Nueva-Orden $token $pid_ 2
 Check "POST /ordenes -> 201" ($o.Status -eq 201) ("estado " + $o.Status + " " + $o.Text)
@@ -391,8 +414,12 @@ if ($null -eq $libre) {
   $cId = [int64]$c.Data.orden_id
   $s1 = [int64]$c.Data.subtotal
   $null = Agregar-Productos $token $cId $pid_ 1
-  $viejo = Invoke-Api "PATCH" "$OrdenesUrl/ordenes/$cId/pago" @{ estado_pago = "PAGADA"; subtotal = $s1 } $token $null
-  Check "cobrar con el subtotal viejo (ya agregaron productos) -> 409" ($viejo.Status -eq 409) ("estado " + $viejo.Status + " " + $viejo.Text)
+  if ($ClaveInterna) {
+    $viejo = Invoke-Api "PATCH" "$OrdenesUrl/ordenes/$cId/pago" @{ estado_pago = "PAGADA"; subtotal = $s1 } $token $null $ClaveInterna
+    Check "cobrar con el subtotal viejo (ya agregaron productos) -> 409" ($viejo.Status -eq 409) ("estado " + $viejo.Status + " " + $viejo.Text)
+  } else {
+    Write-Host "  (omitido: el candado del total se prueba llamando a ordenes directo y no se encontro INTERNAL_KEY; pasala con -ClaveInterna o agregala al .env)" -ForegroundColor Yellow
+  }
   Check "y la orden sigue sin pagar" ((Obtener-Orden $token $cId).Data.estado_pago -eq "PENDIENTE")
   $fc2 = Facturar-Todo $token $cId
   Check "cobrar con el total actual -> 201" ($fc2.Status -eq 201) ("estado " + $fc2.Status + " " + $fc2.Text)
@@ -475,6 +502,17 @@ if (($lc.Status -eq 200) -and $lc.Data.token) {
   Check "cajero: cambiar la cantidad de mesas -> 403" ((Invoke-Api "PUT" "$OrdenesUrl/mesas/cantidad" @{ cantidad = 0 } $tc $null).Status -eq 403)
   Check "cajero: resumen de ventas -> 403" ((Invoke-Api "GET" "$FacturacionUrl/reportes/resumen" $null $tc $null).Status -eq 403)
   Check "cajero: ver el tablero de mesas -> 200" ((Invoke-Api "GET" "$OrdenesUrl/mesas" $null $tc $null).Status -eq 200)
+  # Un cajero no puede saltarse a facturacion hablando directo con ordenes (ordenes inexistentes a proposito)
+  Check "cajero: marcar un pedido como pagado directo (sin factura) -> 403" ((Invoke-Api "PATCH" "$OrdenesUrl/ordenes/99999999/pago" @{ estado_pago = "PAGADA" } $tc $null).Status -eq 403)
+  Check "cajero: cambiar un producto directo (sin cobrar la diferencia) -> 403" ((Invoke-Api "POST" "$OrdenesUrl/ordenes/99999999/cambiar-producto" @{ detalle_id = 1; producto_id = 1; referencia = "prueba-cajero-1" } $tc $null).Status -eq 403)
+  Check "cajero: anular un pedido directo -> 403" ((Invoke-Api "POST" "$OrdenesUrl/ordenes/99999999/anular" @{} $tc $null).Status -eq 403)
+  # Cada cajero solo ve las facturas que cobro el
+  $facAjena = @((Invoke-Api "GET" "$FacturacionUrl/facturas" $null $token $null).Data) | Where-Object { [string]$_.usuario_id -ne [string]$cjId } | Select-Object -First 1
+  if ($facAjena) {
+    Check "cajero: ver una factura que cobro otro -> 403" ((Invoke-Api "GET" "$FacturacionUrl/facturas/$($facAjena.id)" $null $tc $null).Status -eq 403)
+  }
+  $listaCj = Invoke-Api "GET" "$FacturacionUrl/facturas" $null $tc $null
+  Check "cajero: la lista de facturas solo trae las suyas" (($listaCj.Status -eq 200) -and (@(@($listaCj.Data) | Where-Object { [string]$_.usuario_id -ne [string]$cjId }).Count -eq 0)) ("estado " + $listaCj.Status)
   $oc = Nueva-Orden $tc $pid_ 1
   Check "cajero: tomar un pedido -> 201" ($oc.Status -eq 201) ("estado " + $oc.Status + " " + $oc.Text)
   if ($oc.Status -eq 201) { $null = Cambiar-Estado $tc ([int64]$oc.Data.orden_id) "CANCELADA" }

@@ -49,6 +49,7 @@ Todo el dinero se maneja en **pesos enteros** (en Colombia no hay centavos): el 
 **Cómo se hablan entre sí**
 
 * Todos los servicios validan el mismo token (JWT HS256, firmado con `JWT_SECRET`) y se lo reenvían entre ellos cuando se llaman.
+* Las acciones de `ordenes` que mueven dinero o estados (marcar pagado, anular, cambiar un producto ya cobrado) solo las acepta si vienen de `facturacion`, con una clave interna que el navegador no conoce (ver [Seguridad entre servicios](#seguridad-entre-servicios)).
 * `ordenes` consulta a `productos` para tomar el nombre y el precio de cada producto (guarda una copia, así borrar un producto no daña pedidos ni facturas viejas).
 * `facturacion` marca la orden como pagada en `ordenes` y, antes de cobrar, le pregunta a `turnos` si quien cobra tiene un turno abierto.
 * `turnos` le pide a `facturacion` las ventas de un turno al cerrarlo.
@@ -60,15 +61,17 @@ Todo el dinero se maneja en **pesos enteros** (en Colombia no hay centavos): el 
 
 Requisitos: **Docker** y **Docker Compose**.
 
-1. Copia las variables de entorno y completa el secreto de los tokens:
+1. Copia las variables de entorno y completa los dos secretos:
 
    ```bash
    cp .env.example .env
    # genera un secreto largo y pégalo en JWT_SECRET (mínimo 32 caracteres):
    node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
+   # genera otro, distinto, para INTERNAL_KEY:
+   node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
    ```
 
-   El `.env` está ignorado por git. `JWT_EXPIRES_IN` (por defecto `12h`) es la duración de la sesión.
+   El `.env` está ignorado por git. `JWT_EXPIRES_IN` (por defecto `12h`) es la duración de la sesión. **`INTERNAL_KEY`** es una clave que solo conocen `facturacion` y `ordenes` (ver [más abajo](#seguridad-entre-servicios)); sin ella `docker compose` no arranca. Si ya tenías un `.env`, agrégale la línea `INTERNAL_KEY=...` antes de reconstruir.
 
 2. Si quieres cambiar las URLs que usa el navegador, copia `frontend/.env.example` a `frontend/.env` (por defecto apuntan a `localhost` y los puertos de la tabla de arriba).
 
@@ -228,11 +231,21 @@ Todas las rutas (menos el inicio de sesión) exigen un token válido. Hay dos ro
 | Abrir / cerrar su propio turno, anotar comprobantes y gastos | Sí | Sí |
 | Entregar una devolución aprobada (con turno abierto, aunque la haya pedido otro cajero) | Sí | Sí |
 | Ver sus propias ventas (turno, día y turnos pasados) | Sí | Sí |
+| Ver facturas de otros cajeros | No | Sí |
 | Crear, editar o borrar productos | No | Sí |
 | Gestionar usuarios | No | Sí |
 | Cambiar la cantidad de mesas | No | Sí |
 | Resumen de ventas general por fechas | No | Sí |
 | Historial de turnos de todos y cerrar el turno de otro | No | Sí |
+
+### Seguridad entre servicios
+
+Que un botón no aparezca en la pantalla no basta: cualquiera con una sesión puede abrir la consola del navegador y llamar a un servicio directamente. Por eso las reglas se aplican en el servidor, y las acciones que mueven dinero tienen una protección extra:
+
+* `PATCH /ordenes/:id/pago` (marcar un pedido como pagado), `POST /ordenes/:id/anular` y `POST /ordenes/:id/cambiar-producto` **solo las acepta `ordenes` si traen la clave interna** (`INTERNAL_KEY`, encabezado `X-Clave-Interna`). Esa clave la tienen `facturacion` y `ordenes`, el navegador no. Así un pedido solo se marca pagado cuando facturación creó la factura, y un producto cobrado solo se cambia pasando por el cobro del excedente o la devolución de la diferencia. Sin la clave (o con otra), responde 403, incluso con un token de ADMIN; si el servidor no la tiene configurada, rechaza todo.
+* Un cajero solo ve las facturas que cobró él (`GET /facturas`, `GET /facturas/:id`); el ADMIN ve todas.
+* Cancelar productos o pedidos que no se han pagado ya se rechaza en el servidor si el pedido está pagado (hay que pasar por una solicitud de devolución).
+* Para cambiar la clave: edita `INTERNAL_KEY` en el `.env` y reconstruye `ordenes` y `facturacion` (`docker compose up -d --build ordenes facturacion`). Usa una distinta de `JWT_SECRET`.
 
 Un administrador no puede borrarse a sí mismo ni quitarse el rol de ADMIN (así siempre queda al menos uno).
 
@@ -328,18 +341,18 @@ Categorías válidas: `Perros`, `Perras`, `Desgranados/Salchipapa`, `Bebidas`, `
 | `POST /ordenes/:id/productos` | Con sesión | Agregar una tanda a una orden abierta. |
 | `PATCH /ordenes/:id/estado` | Con sesión | Cambiar el estado (`{estado}`). Para `CANCELADA` el body lleva **`motivo`** obligatorio (5 a 255). |
 | `POST /ordenes/:id/cancelar-producto` | Con sesión | Cancelar un producto de un pedido sin pagar, aunque esté entregado. Body `{detalle_id, cantidad?, motivo}` (sin cantidad = todas). Si no queda nada, el pedido queda cancelado. 409 si el pedido está pagado. |
-| `POST /ordenes/:id/anular` | ADMIN | Lo usa facturación al aprobar una anulación: deja el pedido `CANCELADA` y `PAGADA`. Repetirlo es inofensivo. |
+| `POST /ordenes/:id/anular` | ADMIN + clave interna | Lo usa facturación al aprobar una anulación: deja el pedido `CANCELADA` y `PAGADA`. Repetirlo es inofensivo. Pedirlo directo (sin la clave interna) da 403. |
 | `GET /ordenes/abiertas` | Con sesión | Pedidos abiertos de todos los cajeros (los que impiden cerrar el turno). |
 | `GET /cancelaciones/turno?desde=&hasta=&usuario_id=` | Con sesión | Cancelaciones de un cajero entre dos momentos (la ventana de su turno; fechas ISO). Un cajero solo ve las suyas. Lo usa turnos. |
 | `GET /cancelaciones?desde=&hasta=&orden_id=&tipo=` | ADMIN | Cancelaciones con motivo, quién y valor (por defecto, últimos 30 días). `tipo`: `ORDEN` o `PRODUCTO`. |
-| `PATCH /ordenes/:id/pago` | Con sesión | Lo usa facturación para marcar pagada (`{estado_pago, subtotal}`). |
+| `PATCH /ordenes/:id/pago` | Con sesión + clave interna | Lo usa facturación para marcar pagada (`{estado_pago, subtotal}`). Pedirlo directo (sin la clave interna) da 403. |
 
 ### facturacion (`:3004`)
 
 | Método y ruta | Quién | Descripción |
 |---|---|---|
 | `POST /facturas` | Con sesión + turno abierto | Cobrar. Body `{orden_id, propina?, pagos:[{metodo_pago, valor}]}` y header **`Idempotency-Key`** obligatorio. `metodo_pago`: `EFECTIVO`, `TARJETA` o `TRANSFERENCIA`. Sin turno abierto responde 409 con `codigo: "SIN_TURNO"`. |
-| `GET /facturas`, `GET /facturas/:id` | Con sesión | Consultar facturas. |
+| `GET /facturas`, `GET /facturas/:id` | Con sesión | Consultar facturas. El ADMIN ve todas; un cajero, solo las que cobró él (una ajena da 403). |
 | `GET /facturas/orden/:orden_id` | Quien la cobró o ADMIN | La factura de una orden (`id`, `codigo`, `total`, `estado`). |
 | `POST /solicitudes` | Con sesión + turno abierto | Pedir una anulación, cambio de método o devolución. Body `{factura_id, tipo, motivo, pagos?, items?}` (`pagos` para `CAMBIO_METODO`, `items:[{detalle_id, cantidad}]` para `DEVOLUCION_PARCIAL`). 409 si ya hay una pendiente o la factura está anulada. |
 | `GET /solicitudes?estado=&turno_id=&factura_id=&por_devolver=1` | Con sesión | El ADMIN ve todas; un cajero, las suyas. |
@@ -414,7 +427,7 @@ Si una migración ya estaba aplicada, mostrará un error "Duplicate column": es 
 
 En la carpeta `scripts/` (Windows PowerShell):
 
-* **`verificar_flujo.ps1`**: prueba de punta a punta contra el sistema real en Docker (seguridad, órdenes, facturación, reintentos y peticiones simultáneas, mesas, panel de administración, turnos y coherencia de todos los datos). Pide la contraseña del admin y crea sus propios datos de prueba (incluido un producto temporal que luego borra). Con `-Limpiar` borra al final los datos de prueba que creó. **Nunca toca los productos reales.** Si hay pedidos abiertos que no son de la prueba, se detiene y avisa (con ellos abiertos no se podría cerrar ningún turno de prueba); con **`-ResolverPedidosAbiertos`** los deja en orden (entrega los pagados y cancela los no pagados con un motivo de prueba), así que úsalo solo si son de pruebas.
+* **`verificar_flujo.ps1`**: prueba de punta a punta contra el sistema real en Docker (seguridad, órdenes, facturación, reintentos y peticiones simultáneas, mesas, panel de administración, turnos y coherencia de todos los datos). Pide la contraseña del admin y crea sus propios datos de prueba (incluido un producto temporal que luego borra). Con `-Limpiar` borra al final los datos de prueba que creó. **Nunca toca los productos reales.** Para probar las rutas internas de ordenes (y el candado del total) necesita la `INTERNAL_KEY`: la lee del `.env` de la carpeta del proyecto o se la das con `-ClaveInterna`; sin ella omite esa prueba y avisa. Si hay pedidos abiertos que no son de la prueba, se detiene y avisa (con ellos abiertos no se podría cerrar ningún turno de prueba); con **`-ResolverPedidosAbiertos`** los deja en orden (entrega los pagados y cancela los no pagados con un motivo de prueba), así que úsalo solo si son de pruebas.
 
   ```powershell
   powershell -ExecutionPolicy Bypass -File .\scripts\verificar_flujo.ps1 -Limpiar
@@ -463,7 +476,7 @@ Correr un servicio sin Docker (necesitas MySQL con las bases ya creadas):
 
 ```bash
 cd turnos
-cp .env.example .env     # completa DB_*, JWT_SECRET (el mismo en todos) y las URLs de los otros servicios
+cp .env.example .env     # completa DB_*, JWT_SECRET (el mismo en todos), las URLs de los otros servicios y, en ordenes y facturacion, INTERNAL_KEY (la misma en las dos)
 npm install
 npm run dev              # o: npm start
 ```
@@ -496,7 +509,7 @@ Notas para quien programe:
 * Un cambio de producto que reabre un pedido ya entregado falla si otra orden ya ocupó la mesa (el mensaje lo explica).
 * La comanda se imprime desde el navegador del cajero: no hay una impresora de cocina conectada al servidor ni pantalla de cocina. La reimpresión no trae las notas ni quién tomó el pedido si se hace desde otro equipo (la orden no guarda quién la tomó), y la comanda de un cambio de producto no dice qué producto salió (solo trae el nuevo).
 * Si el registro del cambio fallara en facturación justo después de corregirse la orden, no se revierte solo: queda el aviso `[CRITICO]` en el log y la revisión 36 de `consistencia.sql`.
-* `POST /ordenes/:id/cambiar-producto` (servicio ordenes) lo puede llamar cualquier usuario con sesión, igual que `PATCH /ordenes/:id/pago`: la regla de caja se aplica en facturación, pero no hay un secreto entre servicios. Pendiente de endurecer junto con la matriz de permisos.
+* La clave interna protege las rutas de `ordenes` que mueven dinero, pero quien tenga acceso al `.env` o a los contenedores la conoce: no sustituye proteger el servidor. Los puertos de los servicios (3001 a 3005) siguen publicados para que el navegador los use; en producción conviene dejar abierto solo el del frontend y poner el resto detrás de un proxy.
 * Si un cobro cae justo entre la lectura del resumen y el cierre del turno, esa factura queda con el turno pero fuera de la foto del cierre (la revisión 13 de `consistencia.sql` lo detecta).
 * Deshacer el pago de una cuenta ya cerrada falla si otra orden ya ocupó la mesa.
 * Los comprobantes de transferencia guardan solo el valor, no la foto.

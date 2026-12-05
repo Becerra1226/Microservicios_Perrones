@@ -1,13 +1,16 @@
+import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 
 // Ventana emergente centrada. Se cierra con la X o tocando fuera,
 // salvo que esté "ocupada" (por ejemplo, mientras se guarda).
+// Se dibuja directamente en <body> (portal): así una ventana abierta desde dentro de un
+// formulario no queda como un formulario dentro de otro, que el navegador no permite.
 function Modal({ titulo, onCerrar, ocupado = false, ancho = "max-w-lg", children }) {
   const cerrar = () => {
     if (!ocupado) onCerrar();
   };
 
-  return (
+  return createPortal(
     <div
       className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/50 p-4"
       onClick={cerrar}
@@ -29,7 +32,8 @@ function Modal({ titulo, onCerrar, ocupado = false, ancho = "max-w-lg", children
         </div>
         <div className="overflow-y-auto px-5 py-4">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

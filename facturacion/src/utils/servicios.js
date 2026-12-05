@@ -114,6 +114,27 @@ async function anularOrdenEnOrdenes(orden_id, authorization) {
   }
 }
 
+// Cambia un producto de una orden ya pagada por otro (el pedido vuelve a preparación).
+// Devuelve lo que responde órdenes: precios, diferencia, estado nuevo... Los errores de la
+// petición (400, 404, 409) y los de productos (502, 503) llegan con su mensaje.
+async function cambiarProductoEnOrdenes(orden_id, datos, authorization) {
+  try {
+    const respuesta = await axios.post(
+      `${process.env.ORDENES_URL}/ordenes/${orden_id}/cambiar-producto`,
+      datos,
+      opcionesOrdenes(authorization),
+    );
+    return respuesta.data;
+  } catch (error) {
+    const status = error.response?.status;
+    const mensaje = error.response?.data?.error;
+    if (mensaje && [400, 404, 409, 502, 503].includes(status)) {
+      throw new ErrorDeServicio(status, mensaje);
+    }
+    throw errorDeOrdenes(error);
+  }
+}
+
 // Turno abierto de quien cobra (MS Turnos). Sin turno abierto no se puede cobrar:
 // así todo el dinero queda dentro de un cierre de caja.
 async function obtenerTurnoAbierto(authorization) {
@@ -147,4 +168,5 @@ module.exports = {
   obtenerTurno,
   obtenerTurnoAbierto,
   anularOrdenEnOrdenes,
+  cambiarProductoEnOrdenes,
 };

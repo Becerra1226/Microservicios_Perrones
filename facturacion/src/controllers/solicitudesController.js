@@ -3,6 +3,7 @@ const router = express.Router();
 
 const facturacionModel = require("../models/facturacionModel");
 const solicitudesModel = require("../models/solicitudesModel");
+const cambiosModel = require("../models/cambiosModel");
 const { requireRol } = require("../middlewares/auth");
 const {
   METODOS_VALIDOS,
@@ -231,17 +232,21 @@ async function validarDevolucionParcial(items, factura, authorization) {
   if (valor <= 0) {
     throw new ErrorDeServicio(400, "El valor de la devolución debe ser mayor que cero");
   }
-  if (valorPrevio + valor > Number(factura.subtotal)) {
+  // Lo que costaron los productos incluye los cambios de producto (excedente cobrado o diferencia devuelta)
+  const netoCambios = await cambiosModel.getNeto(factura.id);
+  if (valorPrevio + valor > Number(factura.subtotal) + netoCambios) {
     throw new ErrorDeServicio(409, "Con esto se devolvería más de lo que costaron los productos de la venta");
   }
 
   return { items: validados, valor };
 }
 
-// Lo que todavía se podría devolver de una factura completa (el total menos lo ya devuelto en parciales)
+// Lo que todavía se podría devolver de una factura completa: el total, más lo que los cambios de
+// producto sumaron o devolvieron, menos lo ya devuelto en parciales
 async function maximoAnulable(factura) {
   const previas = await solicitudesModel.getParcialesAprobadas(factura.id);
-  return Number(factura.total) - previas.reduce((suma, p) => suma + p.valor, 0);
+  const netoCambios = await cambiosModel.getNeto(factura.id);
+  return Number(factura.total) + netoCambios - previas.reduce((suma, p) => suma + p.valor, 0);
 }
 
 // Un cajero solo ve y pide cosas de lo que cobró él; el ADMIN, de cualquiera

@@ -204,6 +204,18 @@ async function getResumen({ desde, hasta, turnoId, usuarioId }) {
   }
   for (const f of lista) f.solicitudes = solicitudesPorFactura[f.id] || [];
 
+  // Cambios de producto de cada factura de la lista
+  const cambiosPorFactura = {};
+  if (lista.length > 0) {
+    const [cambiosFactura] = await conection.query(
+      `SELECT id, factura_id, valor_excedente, valor_devuelto
+       FROM cambios WHERE factura_id IN (?) ORDER BY id`,
+      [lista.map((f) => f.id)],
+    );
+    for (const c of cambiosFactura) (cambiosPorFactura[c.factura_id] ||= []).push(c);
+  }
+  for (const f of lista) f.cambios = cambiosPorFactura[f.id] || [];
+
   // Devoluciones confirmadas: por la fecha, el turno o el usuario que las ENTREGÓ.
   // Pendientes: solicitudes sin resolver creadas en esa fecha / turno / por ese usuario.
   const condDev = ["s.devuelto = 1"];
@@ -230,8 +242,27 @@ async function getResumen({ desde, hasta, turnoId, usuarioId }) {
     valPend.push(usuarioId);
   }
 
+  // Cambios de producto: cuentan donde se HICIERON (fecha, turno y usuario del cambio). El excedente
+  // suma a las ventas y la diferencia devuelta a las devoluciones de ese turno.
+  const condCambio = ["1 = 1"];
+  const valCambio = [];
+  if (desde !== undefined && hasta !== undefined) {
+    condCambio.push("c.creado_en >= ? AND c.creado_en < DATE_ADD(?, INTERVAL 1 DAY)");
+    valCambio.push(desde, hasta);
+  }
+  if (turnoId !== undefined) {
+    condCambio.push("c.turno_id = ?");
+    valCambio.push(turnoId);
+  }
+  if (usuarioId !== undefined) {
+    condCambio.push("c.usuario_id = ?");
+    valCambio.push(usuarioId);
+  }
+
   let devolucionesPorMetodo = [];
   let devolucionesLista = [];
+  let cambiosPorMetodo = [];
+  let cambiosLista = [];
   let pendientes = 0;
   if (condiciones.length > 0) {
     [devolucionesPorMetodo] = await conection.query(
@@ -254,6 +285,28 @@ async function getResumen({ desde, hasta, turnoId, usuarioId }) {
       valDev,
     );
 
+    [cambiosPorMetodo] = await conection.query(
+      `SELECT c.metodo_pago, COALESCE(SUM(c.valor_excedente), 0) AS excedente,
+              COALESCE(SUM(c.valor_devuelto), 0) AS devuelto,
+              COALESCE(SUM(c.valor_excedente > 0), 0) AS excedentes,
+              COALESCE(SUM(c.valor_devuelto > 0), 0) AS devueltos
+       FROM cambios c
+       WHERE ${condCambio.join(" AND ")} AND c.metodo_pago IS NOT NULL
+       GROUP BY c.metodo_pago`,
+      valCambio,
+    );
+
+    [cambiosLista] = await conection.query(
+      `SELECT c.id, c.factura_id, f.codigo AS factura_codigo, c.motivo, c.detalle,
+              c.valor_excedente, c.valor_devuelto, c.metodo_pago, c.creado_en, c.usuario_nombre
+       FROM cambios c
+       JOIN facturas f ON f.id = c.factura_id
+       WHERE ${condCambio.join(" AND ")}
+       ORDER BY c.id DESC
+       LIMIT 200`,
+      valCambio,
+    );
+
     const [filaPendientes] = await conection.query(
       `SELECT COUNT(*) AS pendientes FROM solicitudes s WHERE ${condPend.join(" AND ")}`,
       valPend,
@@ -266,6 +319,7 @@ async function getResumen({ desde, hasta, turnoId, usuarioId }) {
     porMetodo,
     lista,
     devoluciones: { porMetodo: devolucionesPorMetodo, lista: devolucionesLista },
+    cambios: { porMetodo: cambiosPorMetodo, lista: cambiosLista },
     pendientes,
   };
 }

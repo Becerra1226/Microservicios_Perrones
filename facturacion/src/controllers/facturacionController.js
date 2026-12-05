@@ -349,7 +349,7 @@ router.post("/facturas", idempotencyMiddleware, async (req, res) => {
 // =========================================
 // Da forma al resumen que devuelve el modelo: todos los métodos aparecen, aunque no
 // hayan tenido ventas, y los valores salen como números.
-function formatearResumen({ totales, porMetodo, lista, devoluciones, pendientes }) {
+function formatearResumen({ totales, porMetodo, lista, devoluciones, cambios, pendientes }) {
   const metodos = {};
   for (const metodo of METODOS_VALIDOS) {
     metodos[metodo] = { total: 0, pagos: 0, facturas: 0 };
@@ -385,17 +385,74 @@ function formatearResumen({ totales, porMetodo, lista, devoluciones, pendientes 
     devuelto_por_nombre: d.devuelto_por_nombre,
   }));
 
+  // Cambios de producto: el excedente cobrado entra como venta del método con que se cobró y la
+  // diferencia entregada como devolución del método con que se entregó. Así el efectivo esperado
+  // y el datáfono del turno cuadran sin que haya que tocar ninguna factura.
+  let excedenteTotal = 0;
+  let devueltoCambiosTotal = 0;
+  for (const fila of cambios?.porMetodo || []) {
+    const excedente = Number(fila.excedente);
+    const devuelto = Number(fila.devuelto);
+    excedenteTotal += excedente;
+    devueltoCambiosTotal += devuelto;
+    metodos[fila.metodo_pago].total += excedente;
+    metodos[fila.metodo_pago].pagos += Number(fila.excedentes);
+    devueltoPorMetodo[fila.metodo_pago].total += devuelto;
+    devueltoPorMetodo[fila.metodo_pago].cantidad += Number(fila.devueltos);
+  }
+
+  const listaCambios = (cambios?.lista || []).map((c) => {
+    const detalle = typeof c.detalle === "string" ? JSON.parse(c.detalle) : c.detalle;
+    return {
+      id: Number(c.id),
+      factura_id: Number(c.factura_id),
+      factura_codigo: c.factura_codigo,
+      motivo: c.motivo,
+      anterior: detalle?.anterior?.nombre || null,
+      nuevo: detalle?.nuevo?.nombre || null,
+      cantidad: detalle?.cantidad ?? null,
+      valor_excedente: Number(c.valor_excedente),
+      valor_devuelto: Number(c.valor_devuelto),
+      metodo_pago: c.metodo_pago,
+      creado_en: c.creado_en,
+      usuario_nombre: c.usuario_nombre,
+    };
+  });
+
+  // La diferencia entregada también aparece entre las devoluciones del turno
+  for (const c of listaCambios) {
+    if (c.valor_devuelto > 0) {
+      listaDevoluciones.push({
+        id: `cambio-${c.id}`,
+        factura_id: c.factura_id,
+        factura_codigo: c.factura_codigo,
+        tipo: "CAMBIO_PRODUCTO",
+        motivo: `Cambio de ${c.anterior} por ${c.nuevo}`,
+        valor: c.valor_devuelto,
+        metodo_devolucion: c.metodo_pago,
+        devuelto_en: c.creado_en,
+        devuelto_por_nombre: c.usuario_nombre,
+      });
+    }
+  }
+
   return {
     facturas: Number(totales.facturas),
-    subtotal: Number(totales.subtotal),
+    subtotal: Number(totales.subtotal) + excedenteTotal,
     propinas: Number(totales.propinas),
-    total: Number(totales.total),
+    total: Number(totales.total) + excedenteTotal,
     por_metodo: metodos,
     devoluciones: {
       total: listaDevoluciones.reduce((suma, d) => suma + d.valor, 0),
       cantidad: Object.values(devueltoPorMetodo).reduce((suma, m) => suma + m.cantidad, 0),
       por_metodo: devueltoPorMetodo,
       lista: listaDevoluciones,
+    },
+    cambios: {
+      cantidad: listaCambios.length,
+      excedente: excedenteTotal,
+      devuelto: devueltoCambiosTotal,
+      lista: listaCambios,
     },
     solicitudes_pendientes: Number(pendientes || 0),
     lista: lista.map((f) => ({
@@ -410,6 +467,11 @@ function formatearResumen({ totales, porMetodo, lista, devoluciones, pendientes 
       pagos: (f.pagos || []).map((p) => ({
         metodo_pago: p.metodo_pago,
         valor: Number(p.valor),
+      })),
+      cambios: (f.cambios || []).map((c) => ({
+        id: Number(c.id),
+        valor_excedente: Number(c.valor_excedente),
+        valor_devuelto: Number(c.valor_devuelto),
       })),
       solicitudes: (f.solicitudes || []).map((s) => ({
         id: Number(s.id),

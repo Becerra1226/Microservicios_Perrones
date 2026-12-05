@@ -122,6 +122,15 @@ La pantalla principal es un tablero de mesas con su estado (libre, en preparaci�
 * Los productos agotados no aparecen en la toma de pedido.
 * Las notas tipo "sin ingredientes" se guardan solo en el navegador de quien las escribe (no viajan al servidor).
 
+**Comanda para la cocina (ticket impreso)**
+
+Cada pedido que se envía a cocina imprime solo su comanda, en rollo de **80 mm**: lugar en grande (*Mesa 4* o *Venta sin número*), hora, los productos de la tanda con sus extras, y las notas del cliente ("SIN cebolla").
+
+* Se abre sola la ventana de impresión: al **dejar una cuenta abierta**, al **agregar una tanda** a una mesa, al **cobrar un pedido nuevo** (pagó primero o venta sin número) y al **cambiar un producto** en una venta pagada (sale solo el producto nuevo, que vuelve a preparación). Cobrar una cuenta que ya estaba abierta no imprime otra vez.
+* Para **reimprimir**, en el panel de una mesa cada tanda tiene el botón "Imprimir comanda" (el ticket sale marcado REIMPRESION).
+* La impresión la hace el navegador, no el servidor: si no hay impresora o se cancela la ventana, el pedido igual queda guardado. Para que imprima sin preguntar cada vez, abre Chrome con `--kiosk-printing` y deja la impresora de rollo como predeterminada.
+* Las notas de la reimpresión salen del navegador donde se tomó el pedido (ver arriba); en otro equipo la comanda sale sin notas.
+
 ### 3. Cobrar
 
 Desde el pedido se pasa a la pantalla de pago:
@@ -485,6 +494,7 @@ Notas para quien programe:
 * Los productos devueltos no vuelven a ningún inventario (no hay inventario todavía) y una devolución parcial no cambia el pedido de cocina (el cambio de producto sí lo corrige).
 * Una venta solo admite una solicitud pendiente a la vez, y mientras la tenga no se puede cambiar un producto.
 * Un cambio de producto que reabre un pedido ya entregado falla si otra orden ya ocupó la mesa (el mensaje lo explica).
+* La comanda se imprime desde el navegador del cajero: no hay una impresora de cocina conectada al servidor ni pantalla de cocina. La reimpresión no trae las notas del cliente si se hace desde otro equipo, y la comanda de un cambio de producto no dice qué producto salió (solo trae el nuevo).
 * Si el registro del cambio fallara en facturación justo después de corregirse la orden, no se revierte solo: queda el aviso `[CRITICO]` en el log y la revisión 36 de `consistencia.sql`.
 * `POST /ordenes/:id/cambiar-producto` (servicio ordenes) lo puede llamar cualquier usuario con sesión, igual que `PATCH /ordenes/:id/pago`: la regla de caja se aplica en facturación, pero no hay un secreto entre servicios. Pendiente de endurecer junto con la matriz de permisos.
 * Si un cobro cae justo entre la lectura del resumen y el cierre del turno, esa factura queda con el turno pero fuera de la foto del cierre (la revisión 13 de `consistencia.sql` lo detecta).

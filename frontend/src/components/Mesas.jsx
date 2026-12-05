@@ -12,6 +12,7 @@ import {
   Undo2,
   Clock,
   ArrowRightLeft,
+  Printer,
 } from "lucide-react";
 import { obtenerMesas, obtenerMesa, cambiarEstado, cancelarPedido } from "../API/ordenesApi";
 import ModalMotivo from "./ModalMotivo";
@@ -19,6 +20,7 @@ import ModalCancelarProducto from "./ModalCancelarProducto";
 import ModalCambiarProducto from "./ModalCambiarProducto";
 import { leerIntento, borrarIntento } from "../utils/ventaEnCurso";
 import { leerNotas, limpiarNotasViejas } from "../utils/notasPedido";
+import { armarComanda, imprimirComanda, lineasDeDetalle } from "../utils/comanda";
 
 // Cada cuánto se refresca el tablero solo (por si hay varios cajeros)
 const INTERVALO_MS = 10000;
@@ -398,11 +400,34 @@ function Mesas() {
                           key={ronda}
                           className="rounded-xl border border-slate-200 p-3"
                         >
-                          {tandas.length > 1 && (
-                            <p className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-400">
-                              Tanda {ronda}
+                          <div className="mb-2 flex items-center justify-between">
+                            <p className="text-xs font-bold uppercase tracking-wide text-slate-400">
+                              {tandas.length > 1 ? `Tanda ${ronda}` : "Pedido"}
                             </p>
-                          )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                imprimirComanda(
+                                  armarComanda({
+                                    lugar: detalle?.nombre || `Mesa ${seleccionada}`,
+                                    codigo: orden.codigo,
+                                    tanda: tandas.length > 1 ? ronda : null,
+                                    lineas: lineasDeDetalle(lineas),
+                                    notas: (notas[ronda] || []).map((n) => ({
+                                      nombre: n.nombre,
+                                      sin: n.sin,
+                                    })),
+                                    reimpresion: true,
+                                  }),
+                                )
+                              }
+                              title="Imprimir la comanda de esta tanda"
+                              className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold text-slate-500 hover:bg-slate-100"
+                            >
+                              <Printer className="h-3.5 w-3.5" />
+                              Imprimir comanda
+                            </button>
+                          </div>
                           <ul className="space-y-1 text-sm text-slate-700">
                             {lineas.map((linea) => (
                               <li

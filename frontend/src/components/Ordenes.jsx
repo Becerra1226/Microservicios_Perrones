@@ -10,6 +10,13 @@ import {
 } from "../utils/pedido";
 import { guardarNotas } from "../utils/notasPedido";
 import {
+  armarComanda,
+  imprimirComanda,
+  lineasDeCarrito,
+  lugarDe,
+  notasDeCarrito,
+} from "../utils/comanda";
+import {
   ArrowLeft,
   Package,
   Loader2,
@@ -210,6 +217,15 @@ function Ordenes() {
         paga_al_final: true,
       });
       guardarNotas(creada.orden_id, 1, orden);
+      imprimirComanda(
+        armarComanda({
+          lugar: lugarDe(contexto.mesa),
+          codigo: creada.codigo ?? null,
+          tanda: 1,
+          lineas: lineasDeCarrito(orden),
+          notas: notasDeCarrito(orden),
+        }),
+      );
       limpiarVentaEnCurso();
       navigate("/");
     } catch (err) {
@@ -230,6 +246,15 @@ function Ordenes() {
         armarProductos(orden),
       );
       guardarNotas(contexto.ordenId, resultado.ronda, orden);
+      imprimirComanda(
+        armarComanda({
+          lugar: lugarDe(contexto.mesa),
+          codigo: contexto.codigo,
+          tanda: resultado.ronda,
+          lineas: lineasDeCarrito(orden),
+          notas: notasDeCarrito(orden),
+        }),
+      );
       limpiarVentaEnCurso();
       navigate("/");
     } catch (err) {

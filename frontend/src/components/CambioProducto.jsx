@@ -6,6 +6,7 @@ import { obtenerOrden } from "../API/ordenesApi";
 import { obtenerProductos } from "../API/productosApi";
 import { METODOS_PAGO } from "../utils/metodosPago";
 import { estaDisponible, formatoPesos, mensajeDe } from "../utils/formato";
+import { armarComanda, imprimirComanda, lugarDe } from "../utils/comanda";
 
 // Identifica este cambio: si la petición se repite (doble clic, reintento) el servidor lo registra una sola vez
 const nuevaReferencia = () =>
@@ -22,6 +23,7 @@ const nuevaReferencia = () =>
 function CambioProducto({ factura, lineaInicial, onHecho, onCerrar, onOcupado }) {
   const [referencia] = useState(nuevaReferencia);
   const [lineas, setLineas] = useState(null);
+  const [pedido, setPedido] = useState(null);
   const [productos, setProductos] = useState(null);
   const [lineaId, setLineaId] = useState(null);
   const [unidades, setUnidades] = useState(1);
@@ -39,6 +41,7 @@ function CambioProducto({ factura, lineaInicial, onHecho, onCerrar, onOcupado })
         if (!activo) return;
         const detalle = orden.detalle || [];
         setLineas(detalle);
+        setPedido({ mesa: orden.mesa ?? null, codigo: orden.codigo ?? null });
         setProductos(catalogo || []);
         if (detalle.length === 1) setLineaId(detalle[0].id);
         else if (detalle.some((l) => l.id === lineaInicial)) setLineaId(lineaInicial);
@@ -87,6 +90,14 @@ function CambioProducto({ factura, lineaInicial, onHecho, onCerrar, onOcupado })
         metodo_pago: diferencia === 0 ? undefined : metodo,
         referencia,
       });
+      // El producto nuevo vuelve a preparación: cocina recibe su comanda
+      imprimirComanda(
+        armarComanda({
+          lugar: lugarDe(pedido?.mesa),
+          codigo: pedido?.codigo ?? factura.codigo ?? null,
+          lineas: [{ cantidad, nombre: nuevo.nombre, extras: [] }],
+        }),
+      );
       onHecho(respuesta.mensaje);
       onCerrar();
     } catch (err) {

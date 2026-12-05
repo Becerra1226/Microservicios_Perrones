@@ -29,6 +29,13 @@ import {
   limpiarVentaEnCurso,
 } from "../utils/pedido";
 import { guardarNotas } from "../utils/notasPedido";
+import {
+  armarComanda,
+  imprimirComanda,
+  lineasDeCarrito,
+  lugarDe,
+  notasDeCarrito,
+} from "../utils/comanda";
 
 // Ventana centrada para avisar el resultado del cobro (reemplaza el alert del navegador)
 function Aviso({ exito, titulo, onCerrar, children }) {
@@ -438,7 +445,19 @@ function PasarelaPagoVista({
       );
 
       // 6. Cerrar la venta y mostrar el resultado (al aceptar se vuelve a las mesas)
-      if (!ordenExistente) limpiarVentaEnCurso();
+      // Un pedido nuevo recién cobrado va a cocina: se imprime su comanda. (La cuenta
+      // abierta ya se imprimió cuando se tomó el pedido.)
+      if (!ordenExistente) {
+        imprimirComanda(
+          armarComanda({
+            lugar: lugarDe(mesa),
+            tanda: 1,
+            lineas: lineasDeCarrito(orden),
+            notas: notasDeCarrito(orden),
+          }),
+        );
+        limpiarVentaEnCurso();
+      }
       borrarIntento();
       setResultado({
         tipo: "exito",

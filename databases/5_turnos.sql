@@ -36,6 +36,14 @@ CREATE TABLE IF NOT EXISTS `turnos` (
   `devoluciones_tarjeta` decimal(12,2) DEFAULT NULL,
   `devoluciones_transferencia` decimal(12,2) DEFAULT NULL,
   `solicitudes_pendientes` int(11) DEFAULT NULL,
+  `gastos_efectivo` decimal(12,2) DEFAULT NULL,
+  `gastos_tarjeta` decimal(12,2) DEFAULT NULL,
+  `gastos_transferencia` decimal(12,2) DEFAULT NULL,
+  `gastos_cantidad` int(11) DEFAULT NULL,
+  `devoluciones_apartadas` decimal(12,2) DEFAULT NULL,
+  `devoluciones_apartadas_cantidad` int(11) DEFAULT NULL,
+  `borrador_cierre` json DEFAULT NULL,
+  `borrador_actualizado_en` timestamp NULL DEFAULT NULL,
   `conteo_cierre` json DEFAULT NULL,
   `notas` varchar(255) DEFAULT NULL,
   `turno_abierto_de` bigint(20) GENERATED ALWAYS AS (if(`estado` = 'ABIERTO', `usuario_id`, NULL)) STORED,
@@ -54,4 +62,18 @@ CREATE TABLE IF NOT EXISTS `comprobantes` (
   PRIMARY KEY (`id`),
   KEY `idx_comprobante_turno` (`turno_id`),
   CONSTRAINT `fk_comprobante_turno` FOREIGN KEY (`turno_id`) REFERENCES `turnos` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- Gastos del turno (imprevistos que salen de la caja o se pagan con otro metodo)
+CREATE TABLE IF NOT EXISTS `gastos` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `turno_id` bigint(20) NOT NULL,
+  `motivo` varchar(255) NOT NULL,
+  `valor` decimal(12,2) NOT NULL CHECK (`valor` > 0),
+  `metodo_pago` enum('EFECTIVO','TARJETA','TRANSFERENCIA') NOT NULL DEFAULT 'EFECTIVO',
+  `registrado_por` varchar(100) NOT NULL,
+  `creado_en` timestamp NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  KEY `idx_gasto_turno` (`turno_id`),
+  CONSTRAINT `fk_gasto_turno` FOREIGN KEY (`turno_id`) REFERENCES `turnos` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;

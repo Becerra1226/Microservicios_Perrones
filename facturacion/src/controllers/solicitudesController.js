@@ -355,6 +355,25 @@ router.get("/solicitudes", async (req, res) => {
   }
 });
 
+// =========================================
+// Devoluciones por entregar: aprobadas con dinero y todavía sin entregar, de cualquier cajero.
+// GET /solicitudes/por-entregar
+// Lo ven todos los usuarios con sesión: ese dinero queda apartado en la caja y lo entrega quien
+// tenga el turno abierto (no tiene que ser quien pidió la solicitud).
+// =========================================
+router.get("/solicitudes/por-entregar", async (req, res) => {
+  try {
+    const lista = (await solicitudesModel.listar({ porDevolver: true })).map(darFormato);
+    res.json({
+      cantidad: lista.length,
+      total: lista.reduce((suma, s) => suma + s.valor_devolver, 0),
+      lista,
+    });
+  } catch (error) {
+    responderError(res, error, "Error al consultar las devoluciones por entregar");
+  }
+});
+
 router.get("/solicitudes/:id", async (req, res) => {
   try {
     const id = idValido(req.params.id);
@@ -456,7 +475,8 @@ router.post("/solicitudes/:id/rechazar", requireRol("ADMIN"), async (req, res) =
 });
 
 // =========================================
-// "Ya devolví el dinero": quien pidió la solicitud (o el ADMIN) confirma la entrega.
+// "Ya devolví el dinero": quien tenga un turno abierto confirma la entrega (puede ser otro
+// cajero distinto del que pidió la solicitud, por ejemplo el del turno siguiente).
 // POST /solicitudes/:id/devolver   { metodo_devolucion?: EFECTIVO | TARJETA | TRANSFERENCIA }
 // Hay que tener un turno abierto: la devolución se descuenta del cuadre de ESE turno
 // (efectivo esperado si fue en efectivo, total del datáfono si fue por tarjeta).
@@ -473,9 +493,6 @@ router.post("/solicitudes/:id/devolver", async (req, res) => {
 
     const solicitud = await solicitudesModel.getById(id);
     if (!solicitud) throw new ErrorDeServicio(404, "Solicitud no encontrada");
-    if (!esAdmin(req) && String(solicitud.solicitado_por_id) !== String(req.usuario.sub)) {
-      throw new ErrorDeServicio(403, "Solo quien pidió la solicitud puede confirmar la devolución");
-    }
     if (solicitud.estado !== "APROBADA" || !(Number(solicitud.valor_devolver) > 0)) {
       throw new ErrorDeServicio(409, "Esta solicitud no tiene dinero por devolver");
     }

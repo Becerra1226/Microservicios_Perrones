@@ -17,6 +17,8 @@ const COLUMNAS = `id, usuario_id, usuario_nombre, base_efectivo, conteo_apertura
   efectivo_deja, efectivo_retirado, comprobantes_total, comprobantes_cantidad,
   datafono_total, devoluciones_efectivo, devoluciones_tarjeta, devoluciones_transferencia,
   solicitudes_pendientes,
+  gastos_efectivo, gastos_tarjeta, gastos_transferencia, gastos_cantidad,
+  devoluciones_apartadas, devoluciones_apartadas_cantidad, borrador_actualizado_en,
   abierto_en, cerrado_en, estado, cerrado_por,
   facturas, total_ventas, total_propinas,
   ventas_efectivo, ventas_tarjeta, ventas_transferencia,
@@ -142,6 +144,9 @@ async function cerrarTurno(id, datos) {
         datafono_total = ?,
         devoluciones_efectivo = ?, devoluciones_tarjeta = ?, devoluciones_transferencia = ?,
         solicitudes_pendientes = ?,
+        gastos_efectivo = ?, gastos_tarjeta = ?, gastos_transferencia = ?, gastos_cantidad = ?,
+        devoluciones_apartadas = ?, devoluciones_apartadas_cantidad = ?,
+        borrador_cierre = NULL, borrador_actualizado_en = NULL,
         conteo_cierre = ?, notas = ?
      WHERE id = ? AND estado = 'ABIERTO'`,
     [
@@ -165,6 +170,12 @@ async function cerrarTurno(id, datos) {
       datos.devoluciones_tarjeta,
       datos.devoluciones_transferencia,
       datos.solicitudes_pendientes,
+      datos.gastos_efectivo,
+      datos.gastos_tarjeta,
+      datos.gastos_transferencia,
+      datos.gastos_cantidad,
+      datos.devoluciones_apartadas,
+      datos.devoluciones_apartadas_cantidad,
       JSON.stringify(datos.conteo_cierre),
       datos.notas,
       id,
@@ -199,7 +210,71 @@ async function borrarComprobante(turno_id, id) {
   return resultado.affectedRows === 1;
 }
 
+// ---- Gastos del turno (imprevistos: dinero que sale de la caja o se paga con otro método) ----
+async function agregarGasto(turno_id, { motivo, valor, metodo_pago, registrado_por }) {
+  const [resultado] = await conection.query(
+    "INSERT INTO gastos (turno_id, motivo, valor, metodo_pago, registrado_por) VALUES (?, ?, ?, ?, ?)",
+    [turno_id, motivo, valor, metodo_pago, registrado_por],
+  );
+  return resultado.insertId;
+}
+
+async function getGastos(turno_id) {
+  const [filas] = await conection.query(
+    `SELECT id, motivo, valor, metodo_pago, registrado_por, creado_en
+     FROM gastos WHERE turno_id = ? ORDER BY id`,
+    [turno_id],
+  );
+  return filas;
+}
+
+// false si ese gasto no existe o no es de ese turno
+async function borrarGasto(turno_id, id) {
+  const [resultado] = await conection.query(
+    "DELETE FROM gastos WHERE id = ? AND turno_id = ?",
+    [id, turno_id],
+  );
+  return resultado.affectedRows === 1;
+}
+
+// ---- Borrador del cierre: lo que el cajero lleva diligenciado, guardado en el servidor ----
+async function getBorrador(turno_id) {
+  const [filas] = await conection.query(
+    "SELECT borrador_cierre, borrador_actualizado_en FROM turnos WHERE id = ?",
+    [turno_id],
+  );
+  const fila = filas[0];
+  if (!fila || fila.borrador_cierre === null || fila.borrador_cierre === undefined) return null;
+  const datos =
+    typeof fila.borrador_cierre === "string" ? JSON.parse(fila.borrador_cierre) : fila.borrador_cierre;
+  return { datos, actualizado_en: fila.borrador_actualizado_en };
+}
+
+// Solo guarda mientras el turno sigue abierto (un turno cerrado no se vuelve a tocar)
+async function guardarBorrador(turno_id, datos) {
+  const [resultado] = await conection.query(
+    `UPDATE turnos SET borrador_cierre = ?, borrador_actualizado_en = CURRENT_TIMESTAMP
+     WHERE id = ? AND estado = 'ABIERTO'`,
+    [JSON.stringify(datos), turno_id],
+  );
+  return resultado.affectedRows === 1;
+}
+
+async function borrarBorrador(turno_id) {
+  await conection.query(
+    `UPDATE turnos SET borrador_cierre = NULL, borrador_actualizado_en = NULL
+     WHERE id = ? AND estado = 'ABIERTO'`,
+    [turno_id],
+  );
+}
+
 module.exports = {
+  agregarGasto,
+  getGastos,
+  borrarGasto,
+  getBorrador,
+  guardarBorrador,
+  borrarBorrador,
   getFechaHoy,
   getTurnoAbierto,
   getTurnoById,

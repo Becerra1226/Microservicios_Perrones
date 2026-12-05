@@ -8,6 +8,10 @@ const { aPesos, validarConteo, MAX_PESOS } = require("../utils/denominaciones");
 
 const MAX_NOTAS = 255;
 const MAX_COMPROBANTES = 500;
+const MAX_GASTOS = 200;
+const MIN_MOTIVO_GASTO = 3;
+const MAX_BORRADOR = 20000; // caracteres del JSON del borrador del cierre
+const METODOS_GASTO = ["EFECTIVO", "TARJETA", "TRANSFERENCIA"];
 
 // Error con un código HTTP asociado, para responder de forma clara
 class ErrorDeServicio extends Error {
@@ -61,6 +65,13 @@ function darFormato(fila) {
     devoluciones_tarjeta: numero(fila.devoluciones_tarjeta),
     devoluciones_transferencia: numero(fila.devoluciones_transferencia),
     solicitudes_pendientes: numero(fila.solicitudes_pendientes),
+    gastos_efectivo: numero(fila.gastos_efectivo),
+    gastos_tarjeta: numero(fila.gastos_tarjeta),
+    gastos_transferencia: numero(fila.gastos_transferencia),
+    gastos_cantidad: numero(fila.gastos_cantidad),
+    devoluciones_apartadas: numero(fila.devoluciones_apartadas),
+    devoluciones_apartadas_cantidad: numero(fila.devoluciones_apartadas_cantidad),
+    borrador_guardado_en: fila.borrador_actualizado_en || null,
     conteo_cierre: json(fila.conteo_cierre),
     notas: fila.notas,
   };
@@ -117,6 +128,32 @@ async function obtenerPedidosAbiertos(authorization) {
   }
 }
 
+// Devoluciones aprobadas que todavía no se han entregado al cliente (de cualquier turno).
+// Ese dinero hay que dejarlo apartado en la caja: el cajero del siguiente turno lo entrega.
+async function obtenerPorEntregar(authorization) {
+  try {
+    const respuesta = await axios.get(`${process.env.FACTURACION_URL}/solicitudes/por-entregar`, {
+      headers: { Authorization: authorization },
+      timeout: 5000,
+    });
+    const datos = respuesta.data || {};
+    return {
+      cantidad: Number(datos.cantidad || 0),
+      total: Number(datos.total || 0),
+      lista: Array.isArray(datos.lista) ? datos.lista : [],
+    };
+  } catch (error) {
+    if (error.response?.status === 401) {
+      throw new ErrorDeServicio(401, "La sesión expiró, inicia sesión de nuevo");
+    }
+    if (!error.response) {
+      throw new ErrorDeServicio(503, "El servicio de facturación no está disponible");
+    }
+    console.error(error.response?.data || error.message);
+    throw new ErrorDeServicio(502, "Error al consultar las devoluciones por entregar");
+  }
+}
+
 // Texto para el aviso: "Mesa 2, Mesa 5, ORD-000123" (máximo 8 nombres)
 function nombrarPedidos(pedidos) {
   const nombres = pedidos.map((p) => p.mesa_nombre || (p.mesa ? `Mesa ${p.mesa}` : p.codigo));
@@ -129,11 +166,12 @@ const devuelto = (resumen, metodo) =>
   Number(resumen.devoluciones?.por_metodo?.[metodo]?.total || 0);
 
 // Lo que debería haber en la caja: las ventas en efectivo, más la base si el conteo la incluye,
-// menos el efectivo que se devolvió a clientes durante el turno
-const efectivoEsperado = (turno, resumen, incluyeBase) =>
+// menos el efectivo que se devolvió a clientes y el que salió en gastos durante el turno
+const efectivoEsperado = (turno, resumen, incluyeBase, gastos) =>
   Number(resumen.por_metodo?.EFECTIVO?.total || 0) +
   (incluyeBase ? Number(turno.base_efectivo) : 0) -
-  devuelto(resumen, "EFECTIVO");
+  devuelto(resumen, "EFECTIVO") -
+  Number(gastos?.por_metodo?.EFECTIVO?.total || 0);
 
 // Lo que dejó en la caja el último turno cerrado (esa es la base que debería haber al abrir)
 async function infoApertura() {
@@ -162,6 +200,31 @@ async function resumenComprobantes(turno_id) {
   return {
     cantidad: lista.length,
     total: lista.reduce((suma, c) => suma + c.valor, 0),
+    lista,
+  };
+}
+
+// Gastos de un turno: lista, suma y total por método (solo los de EFECTIVO salen de la caja)
+async function resumenGastos(turno_id) {
+  const filas = await turnosModel.getGastos(turno_id);
+  const lista = filas.map((g) => ({
+    id: Number(g.id),
+    motivo: g.motivo,
+    valor: Number(g.valor),
+    metodo_pago: g.metodo_pago,
+    registrado_por: g.registrado_por,
+    creado_en: g.creado_en,
+  }));
+  const por_metodo = {};
+  for (const metodo of METODOS_GASTO) por_metodo[metodo] = { total: 0, cantidad: 0 };
+  for (const g of lista) {
+    por_metodo[g.metodo_pago].total += g.valor;
+    por_metodo[g.metodo_pago].cantidad += 1;
+  }
+  return {
+    cantidad: lista.length,
+    total: lista.reduce((suma, g) => suma + g.valor, 0),
+    por_metodo,
     lista,
   };
 }
@@ -232,13 +295,18 @@ router.get("/turnos/actual/cuadre", async (req, res) => {
     }
 
     const resumen = await obtenerResumenDeTurno(turno.id, req.headers.authorization);
+    const gastos = await resumenGastos(turno.id);
+    const porEntregar = await obtenerPorEntregar(req.headers.authorization);
 
     res.json({
       turno: darFormato(turno),
       resumen,
       comprobantes: await resumenComprobantes(turno.id),
-      esperado_con_base: efectivoEsperado(turno, resumen, true),
-      esperado_sin_base: efectivoEsperado(turno, resumen, false),
+      gastos,
+      por_entregar: porEntregar,
+      borrador: await turnosModel.getBorrador(turno.id),
+      esperado_con_base: efectivoEsperado(turno, resumen, true, gastos),
+      esperado_sin_base: efectivoEsperado(turno, resumen, false, gastos),
     });
   } catch (error) {
     responderError(res, error, "Error al calcular el cuadre del turno");
@@ -321,6 +389,132 @@ router.delete("/turnos/actual/comprobantes/:id", async (req, res) => {
     res.json(await resumenComprobantes(turno.id));
   } catch (error) {
     responderError(res, error, "Error al borrar el comprobante");
+  }
+});
+
+// =====================================
+// Gastos de mi turno abierto: imprevistos que salen de la caja (casi siempre en efectivo)
+// o se pagan con tarjeta / transferencia. Se pueden apuntar en cualquier momento del turno.
+// =====================================
+router.get("/turnos/actual/gastos", async (req, res) => {
+  try {
+    const turno = await turnosModel.getTurnoAbierto(req.usuario.sub);
+    if (!turno) return res.status(404).json({ error: "No tienes un turno abierto" });
+    res.json(await resumenGastos(turno.id));
+  } catch (error) {
+    responderError(res, error, "Error al consultar los gastos");
+  }
+});
+
+router.post("/turnos/actual/gastos", async (req, res) => {
+  try {
+    const { motivo, valor, metodo_pago } = req.body || {};
+
+    const texto = typeof motivo === "string" ? motivo.trim() : "";
+    if (texto.length < MIN_MOTIVO_GASTO || texto.length > MAX_NOTAS) {
+      return res.status(400).json({
+        error: `Escribe el motivo del gasto (entre ${MIN_MOTIVO_GASTO} y ${MAX_NOTAS} caracteres)`,
+      });
+    }
+
+    const pesos = aPesos(valor);
+    if (!(pesos > 0 && pesos <= MAX_PESOS)) {
+      return res.status(400).json({
+        error: "El valor del gasto debe ser un entero en pesos (sin decimales) mayor que cero",
+      });
+    }
+
+    const metodo = metodo_pago ?? "EFECTIVO";
+    if (!METODOS_GASTO.includes(metodo)) {
+      return res.status(400).json({
+        error: `El método del gasto debe ser uno de: ${METODOS_GASTO.join(", ")}`,
+      });
+    }
+
+    const turno = await turnosModel.getTurnoAbierto(req.usuario.sub);
+    if (!turno) return res.status(404).json({ error: "No tienes un turno abierto" });
+
+    const actuales = await turnosModel.getGastos(turno.id);
+    if (actuales.length >= MAX_GASTOS) {
+      return res.status(409).json({
+        error: `Un turno no puede tener más de ${MAX_GASTOS} gastos`,
+      });
+    }
+
+    await turnosModel.agregarGasto(turno.id, {
+      motivo: texto,
+      valor: pesos,
+      metodo_pago: metodo,
+      registrado_por: nombreDe(req.usuario),
+    });
+    res.status(201).json(await resumenGastos(turno.id));
+  } catch (error) {
+    responderError(res, error, "Error al registrar el gasto");
+  }
+});
+
+router.delete("/turnos/actual/gastos/:id", async (req, res) => {
+  try {
+    const id = validarId(req.params.id);
+    if (!id) return res.status(400).json({ error: "Id de gasto inválido" });
+
+    const turno = await turnosModel.getTurnoAbierto(req.usuario.sub);
+    if (!turno) return res.status(404).json({ error: "No tienes un turno abierto" });
+
+    if (!(await turnosModel.borrarGasto(turno.id, id))) {
+      return res.status(404).json({ error: "Gasto no encontrado" });
+    }
+    res.json(await resumenGastos(turno.id));
+  } catch (error) {
+    responderError(res, error, "Error al borrar el gasto");
+  }
+});
+
+// =====================================
+// Borrador del cierre de mi turno abierto: lo que el cajero lleva contado y escrito.
+// Queda en el servidor, ligado al turno, así puede salir de la pantalla (o cambiar de equipo)
+// y seguir donde iba. Se borra solo al cerrar el turno.
+// =====================================
+router.get("/turnos/actual/borrador", async (req, res) => {
+  try {
+    const turno = await turnosModel.getTurnoAbierto(req.usuario.sub);
+    if (!turno) return res.status(404).json({ error: "No tienes un turno abierto" });
+    res.json({ borrador: await turnosModel.getBorrador(turno.id) });
+  } catch (error) {
+    responderError(res, error, "Error al consultar el borrador del cierre");
+  }
+});
+
+router.put("/turnos/actual/borrador", async (req, res) => {
+  try {
+    const datos = req.body?.datos;
+    if (!datos || typeof datos !== "object" || Array.isArray(datos)) {
+      return res.status(400).json({ error: "El borrador debe ser un objeto" });
+    }
+    if (JSON.stringify(datos).length > MAX_BORRADOR) {
+      return res.status(413).json({ error: "El borrador es demasiado grande" });
+    }
+
+    const turno = await turnosModel.getTurnoAbierto(req.usuario.sub);
+    if (!turno) return res.status(404).json({ error: "No tienes un turno abierto" });
+
+    if (!(await turnosModel.guardarBorrador(turno.id, datos))) {
+      return res.status(409).json({ error: "El turno ya está cerrado" });
+    }
+    res.json({ borrador: await turnosModel.getBorrador(turno.id) });
+  } catch (error) {
+    responderError(res, error, "Error al guardar el borrador del cierre");
+  }
+});
+
+router.delete("/turnos/actual/borrador", async (req, res) => {
+  try {
+    const turno = await turnosModel.getTurnoAbierto(req.usuario.sub);
+    if (!turno) return res.status(404).json({ error: "No tienes un turno abierto" });
+    await turnosModel.borrarBorrador(turno.id);
+    res.json({ borrador: null });
+  } catch (error) {
+    responderError(res, error, "Error al descartar el borrador del cierre");
   }
 });
 
@@ -474,7 +668,10 @@ async function cerrarElTurno(req, res, turno) {
 
   const resumen = await obtenerResumenDeTurno(turno.id, req.headers.authorization);
 
-  const esperado = efectivoEsperado(turno, resumen, incluyeBase);
+  const gastos = await resumenGastos(turno.id);
+  const porEntregar = await obtenerPorEntregar(req.headers.authorization);
+
+  const esperado = efectivoEsperado(turno, resumen, incluyeBase, gastos);
   const contado = resultado.total;
   const comprobantes = await resumenComprobantes(turno.id);
 
@@ -499,6 +696,12 @@ async function cerrarElTurno(req, res, turno) {
     devoluciones_tarjeta: devuelto(resumen, "TARJETA"),
     devoluciones_transferencia: devuelto(resumen, "TRANSFERENCIA"),
     solicitudes_pendientes: Number(resumen.solicitudes_pendientes || 0),
+    gastos_efectivo: gastos.por_metodo.EFECTIVO.total,
+    gastos_tarjeta: gastos.por_metodo.TARJETA.total,
+    gastos_transferencia: gastos.por_metodo.TRANSFERENCIA.total,
+    gastos_cantidad: gastos.cantidad,
+    devoluciones_apartadas: porEntregar.total,
+    devoluciones_apartadas_cantidad: porEntregar.cantidad,
     conteo_cierre: resultado.conteo,
     notas: textoNotas.texto,
   });
@@ -575,6 +778,25 @@ router.get("/turnos/:id/comprobantes", async (req, res) => {
     res.json(await resumenComprobantes(turno.id));
   } catch (error) {
     responderError(res, error, "Error al consultar los comprobantes");
+  }
+});
+
+// Gastos de un turno: el ADMIN ve cualquiera; un cajero, solo los suyos
+router.get("/turnos/:id/gastos", async (req, res) => {
+  try {
+    const id = validarId(req.params.id);
+    if (!id) return res.status(400).json({ error: "Id de turno inválido" });
+
+    const turno = await turnosModel.getTurnoById(id);
+    if (!turno) return res.status(404).json({ error: "Turno no encontrado" });
+
+    if (req.usuario.rol !== "ADMIN" && String(turno.usuario_id) !== String(req.usuario.sub)) {
+      return res.status(403).json({ error: "No tienes permiso para ver este turno" });
+    }
+
+    res.json(await resumenGastos(turno.id));
+  } catch (error) {
+    responderError(res, error, "Error al consultar los gastos");
   }
 });
 

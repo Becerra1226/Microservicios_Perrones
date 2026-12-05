@@ -155,6 +155,8 @@ La pantalla **Entregas** lista los pedidos ya pagados que faltan por entregar. A
 
 Al terminar aparece el resumen del cierre, resaltando cuánto queda en la caja para el siguiente turno. Una diferencia en cualquier cuadre **no bloquea** el cierre: queda registrada para quien revise.
 
+**No se puede cerrar el turno mientras haya pedidos abiertos** (de cualquier cajero): mesas ocupadas, pedidos sin cobrar o cobrados que aún no se entregan, incluidos los de venta sin número. El formulario los lista arriba y deja resolverlos ahí mismo (marcar entregado, o cancelar con motivo si no se cobró); mientras haya alguno, el botón "Cerrar turno" queda bloqueado. Lo que se devolvió a clientes durante el turno ya viene descontado del efectivo esperado (devoluciones en efectivo) y del total que debe marcar el datáfono (devoluciones por tarjeta).
+
 ### 7. Administración (solo ADMIN)
 
 En **Menú → Administración**:
@@ -167,6 +169,17 @@ En **Menú → Administración**:
 
 El menú también tiene **Cerrar sesión** en la parte de abajo.
 
+### 8. Cancelar, anular y devolver
+
+Toda cancelación exige un **motivo escrito** (entre 5 y 255 letras) que el administrador puede revisar después.
+
+* **Cancelar un pedido sin cobrar:** botón "Cancelar pedido" en el panel de la mesa (pide el motivo). Solo si tiene una tanda; con varias, se cancela producto por producto.
+* **Cancelar un producto:** en el panel de la mesa, cada línea tiene un botón rojo. Funciona **aunque el producto ya se haya entregado** (salió un pelo, vino dañado...). Si el pedido **no está pagado**, se cancela al instante, el total baja y el motivo queda guardado. Si ya estaba **pagado**, el mismo botón envía una **solicitud de devolución** (también está en la pantalla Entregas).
+* **Anular o corregir una venta ya cobrada:** en **Mi turno y ventas**, el botón "Anular / devolver" de cada venta permite pedir una *anulación completa*, una *devolución de producto* o un *cambio de método de pago* (se cobró en efectivo pero fue transferencia, por ejemplo). Nada cambia hasta que el administrador responde.
+* **El administrador** aprueba (con el valor a devolver y una nota) o rechaza (con la razón) en **Menú → Administración → Anulaciones**, que también tiene el historial y la lista de **cancelaciones con su motivo, quién las hizo y cuánto valían**. El menú muestra un número rojo con lo que espera respuesta.
+* **Devolver el dinero:** cuando se aprueba, el cajero le entrega el dinero al cliente y pulsa **"Ya devolví el dinero"** en *Mis solicitudes* (elige si fue en efectivo, tarjeta o transferencia). Recién ahí se descuenta del cuadre del turno en el que está trabajando. Un turno ya cerrado nunca se modifica.
+* Una venta anulada **sigue contando como venta de su turno** original (aparece marcada ANULADA) y su pedido no se vuelve a cobrar. Una venta solo puede tener una solicitud pendiente a la vez.
+
 ---
 
 ## Roles y permisos
@@ -178,6 +191,9 @@ Todas las rutas (menos el inicio de sesión) exigen un token válido. Hay dos ro
 | Ver productos y tablero de mesas | Sí | Sí |
 | Tomar pedidos, agregar tandas, cambiar estados, cancelar | Sí | Sí |
 | Cobrar (con turno abierto) | Sí | Sí |
+| Cancelar un producto o pedido sin cobrar (con motivo) | Sí | Sí |
+| Pedir anulación, devolución o cambio de método sobre ventas que cobró él | Sí | Sí |
+| Aprobar o rechazar solicitudes, ver el historial de cancelaciones | No | Sí |
 | Abrir / cerrar su propio turno, anotar comprobantes | Sí | Sí |
 | Ver sus propias ventas (turno, día y turnos pasados) | Sí | Sí |
 | Crear, editar o borrar productos | No | Sí |
@@ -197,7 +213,9 @@ Un administrador no puede borrarse a sí mismo ni quitarse el rol de ADMIN (así
 * Estado del pedido: `PENDIENTE`, `LISTA`, `ENTREGADA` o `CANCELADA`. `ENTREGADA` y `CANCELADA` son finales; `LISTA` puede volver a `PENDIENTE` si se agregan productos.
 * Estado de pago: `PENDIENTE` o `PAGADA`.
 * Una mesa solo puede tener **una orden abierta** a la vez (lo garantiza la base de datos). Se libera cuando la orden queda entregada y pagada, o cancelada.
-* Solo se puede cancelar un pedido sin pagar y de una sola tanda.
+* Un pedido completo solo se cancela si no está pagado y tiene una sola tanda. Con varias tandas se cancela producto por producto.
+* Cualquier cancelación exige motivo (5 a 255 letras) y queda registrada en `ordenes.cancelaciones` (tipo `ORDEN` o `PRODUCTO`).
+* Un pedido **anulado** queda `CANCELADA` y `PAGADA` (así se distingue de uno cancelado sin cobrar): no se vuelve a cobrar y libera la mesa.
 * No se puede pedir un producto agotado.
 
 **Cobro**
@@ -207,12 +225,23 @@ Un administrador no puede borrarse a sí mismo ni quitarse el rol de ADMIN (así
 * Si algo falla después de marcar la orden como pagada, el sistema deshace el pago; si no pudiera, deja un mensaje `[CRITICO]` en el log y la revisión de consistencia lo detecta.
 * Cada factura guarda el turno y el usuario que la cobró.
 
+**Anulaciones y devoluciones**
+
+* Cancelar un producto de un pedido sin pagar es inmediato; sobre un pedido pagado pasa por solicitud (`DEVOLUCION_PARCIAL`) con aprobación del administrador.
+* Tipos de solicitud: `ANULACION`, `CAMBIO_METODO` y `DEVOLUCION_PARCIAL`. Las facturas nunca se borran: una anulada pasa a `ANULADA` y sigue sumando como venta de su turno original.
+* Una factura tiene como máximo una solicitud `PENDIENTE`. El valor a devolver no puede superar lo cobrado (menos devoluciones parciales ya aprobadas).
+* Un cajero solo pide sobre lo que cobró él; solo el ADMIN aprueba o rechaza (el rechazo exige razón).
+* La devolución se cuenta en el turno donde el cajero confirma "Ya devolví el dinero" (necesita turno abierto). Efectivo devuelto baja el efectivo esperado; tarjeta devuelta baja lo que debe marcar el datáfono; transferencia queda informativa.
+* Un cambio de método solo corrige el cuadre si la venta es de un turno que sigue abierto; si el turno ya cerró, queda como nota aprobada y el cierre no cambia.
+
 **Turnos**
 
 * Una caja por cajero. Sin turno abierto no se puede cobrar (tampoco el ADMIN).
 * Efectivo esperado = ventas en efectivo (+ la base, si el conteo la incluye). Diferencia = contado − esperado.
 * El cierre guarda una "foto" de todas las cifras (ventas por método, esperado, contado, diferencia, lo que se dejó y se retiró, comprobantes y total del datáfono), así el historial no cambia aunque después se edite algo.
 * El cierre se hace una sola vez: si dos cierres llegan a la vez, solo uno gana.
+* No se cierra un turno si hay pedidos abiertos de cualquiera (`409` con `codigo: "PEDIDOS_ABIERTOS"` y la lista). Pedido abierto = no cancelado y no (entregado y pagado).
+* Efectivo esperado = ventas en efectivo (+ la base, si el conteo la incluye) − efectivo devuelto a clientes en el turno.
 * El total del datáfono es obligatorio para cerrar. Los comprobantes y las notas no.
 
 ---
@@ -256,7 +285,11 @@ Categorías válidas: `Perros`, `Perras`, `Desgranados/Salchipapa`, `Bebidas`, `
 | `GET /ordenes/:id` | Con sesión | Una orden con su detalle y tandas. |
 | `POST /ordenes` | Con sesión | Crear. Body `{productos:[{producto_id, cantidad}], mesa?, paga_al_final?}`. |
 | `POST /ordenes/:id/productos` | Con sesión | Agregar una tanda a una orden abierta. |
-| `PATCH /ordenes/:id/estado` | Con sesión | Cambiar el estado (`{estado}`). |
+| `PATCH /ordenes/:id/estado` | Con sesión | Cambiar el estado (`{estado}`). Para `CANCELADA` el body lleva **`motivo`** obligatorio (5 a 255). |
+| `POST /ordenes/:id/cancelar-producto` | Con sesión | Cancelar un producto de un pedido sin pagar, aunque esté entregado. Body `{detalle_id, cantidad?, motivo}` (sin cantidad = todas). Si no queda nada, el pedido queda cancelado. 409 si el pedido está pagado. |
+| `POST /ordenes/:id/anular` | ADMIN | Lo usa facturación al aprobar una anulación: deja el pedido `CANCELADA` y `PAGADA`. Repetirlo es inofensivo. |
+| `GET /ordenes/abiertas` | Con sesión | Pedidos abiertos de todos los cajeros (los que impiden cerrar el turno). |
+| `GET /cancelaciones?desde=&hasta=&orden_id=&tipo=` | ADMIN | Cancelaciones con motivo, quién y valor (por defecto, últimos 30 días). `tipo`: `ORDEN` o `PRODUCTO`. |
 | `PATCH /ordenes/:id/pago` | Con sesión | Lo usa facturación para marcar pagada (`{estado_pago, subtotal}`). |
 
 ### facturacion (`:3004`)
@@ -265,11 +298,17 @@ Categorías válidas: `Perros`, `Perras`, `Desgranados/Salchipapa`, `Bebidas`, `
 |---|---|---|
 | `POST /facturas` | Con sesión + turno abierto | Cobrar. Body `{orden_id, propina?, pagos:[{metodo_pago, valor}]}` y header **`Idempotency-Key`** obligatorio. `metodo_pago`: `EFECTIVO`, `TARJETA` o `TRANSFERENCIA`. Sin turno abierto responde 409 con `codigo: "SIN_TURNO"`. |
 | `GET /facturas`, `GET /facturas/:id` | Con sesión | Consultar facturas. |
+| `GET /facturas/orden/:orden_id` | Quien la cobró o ADMIN | La factura de una orden (`id`, `codigo`, `total`, `estado`). |
+| `POST /solicitudes` | Con sesión + turno abierto | Pedir una anulación, cambio de método o devolución. Body `{factura_id, tipo, motivo, pagos?, items?}` (`pagos` para `CAMBIO_METODO`, `items:[{detalle_id, cantidad}]` para `DEVOLUCION_PARCIAL`). 409 si ya hay una pendiente o la factura está anulada. |
+| `GET /solicitudes?estado=&turno_id=&factura_id=&por_devolver=1` | Con sesión | El ADMIN ve todas; un cajero, las suyas. |
+| `POST /solicitudes/:id/aprobar` | ADMIN | Body `{valor_devolver?, nota?}`. Una anulación deja la factura `ANULADA` y el pedido cancelado. |
+| `POST /solicitudes/:id/rechazar` | ADMIN | Body `{nota}` obligatoria. |
+| `POST /solicitudes/:id/devolver` | Quien la pidió o ADMIN | Confirma que se devolvió el dinero. Body `{metodo_devolucion}`; necesita turno abierto. |
 | `GET /reportes/resumen?desde=&hasta=` | ADMIN | Ventas por rango (AAAA-MM-DD, máximo 366 días; sin fechas = hoy). |
 | `GET /reportes/turno/:id` | Dueño del turno o ADMIN | Ventas de un turno (un cajero solo ve lo que cobró él). |
 | `GET /reportes/mis-ventas` | Con sesión | Lo que cobró hoy quien consulta. |
 
-Los reportes devuelven: `facturas`, `subtotal`, `propinas`, `total`, `por_metodo` (por cada método: `total`, `pagos` y `facturas`) y `lista` (hasta 500 facturas, cada una con sus `pagos` para poder filtrar por método).
+Los reportes devuelven: `facturas`, `subtotal`, `propinas`, `total`, `por_metodo` (por cada método: `total`, `pagos` y `facturas`), `devoluciones` (total y por método de lo devuelto a clientes), `solicitudes_pendientes` y `lista` (hasta 500 facturas, cada una con su `estado`, sus `pagos` para poder filtrar por método y un resumen de sus `solicitudes`).
 
 ### turnos (`:3005`)
 
@@ -278,8 +317,9 @@ Los reportes devuelven: `facturas`, `subtotal`, `propinas`, `total`, `por_metodo
 | `GET /turnos/actual` | Con sesión | Mi turno abierto (o `null`). Lo usa facturación. |
 | `GET /turnos/actual/cuadre` | Con sesión | Ventas del turno + efectivo esperado con y sin base + comprobantes. |
 | `GET /turnos/apertura` | Con sesión | Cuánto debería haber al abrir (lo que dejó el último cierre). |
+| `GET /turnos/pedidos-abiertos` | Con sesión | `{total, pedidos}`: los pedidos abiertos que impiden cerrar. |
 | `POST /turnos/abrir` | Con sesión | Body `{base_efectivo y/o conteo, nota?}`. 409 si ya tienes un turno abierto; 400 `NOTA_REQUERIDA` si la base no coincide y no hay nota. |
-| `POST /turnos/cerrar` | Con sesión | Body `{conteo, incluye_base, deja_en_caja, datafono_total, notas?}`. `deja_en_caja` y `datafono_total` son obligatorios. |
+| `POST /turnos/cerrar` | Con sesión | Body `{conteo, incluye_base, deja_en_caja, datafono_total, notas?}`. `deja_en_caja` y `datafono_total` son obligatorios. 409 `PEDIDOS_ABIERTOS` si hay pedidos abiertos. |
 | `GET/POST /turnos/actual/comprobantes` | Con sesión | Ver o anotar un comprobante (`{valor}`). |
 | `DELETE /turnos/actual/comprobantes/:id` | Con sesión | Quitar uno. |
 | `GET /turnos/mios` | Con sesión | Mis últimos turnos. |
@@ -305,6 +345,8 @@ Si ya tienes datos, aplica solo las migraciones que falten, en orden, de `databa
 | 004 | Servicio de turnos (base `turnos`) y `turno_id` / `usuario_id` en las facturas |
 | 005 | Dinero que queda en caja, nota de apertura y tabla de comprobantes |
 | 006 | `turnos.datafono_total` |
+| 007 | Anulaciones y devoluciones: `facturas.estado`, tabla `facturacion.solicitudes` y columnas de devoluciones en `turnos`. Se puede repetir sin problema. |
+| 008 | Tabla `ordenes.cancelaciones` (motivo de cada cancelación). Se puede repetir sin problema. |
 
 Cómo aplicar una migración en la base que está corriendo en Docker:
 
@@ -321,7 +363,7 @@ Si una migración ya estaba aplicada, mostrará un error "Duplicate column": es 
 
 En la carpeta `scripts/` (Windows PowerShell):
 
-* **`verificar_flujo.ps1`**: prueba de punta a punta contra el sistema real en Docker (seguridad, órdenes, facturación, reintentos y peticiones simultáneas, mesas, panel de administración, turnos y coherencia de todos los datos). Pide la contraseña del admin y crea sus propios datos de prueba (incluido un producto temporal que luego borra). Con `-Limpiar` borra al final los datos de prueba que creó. **Nunca toca los productos reales.**
+* **`verificar_flujo.ps1`**: prueba de punta a punta contra el sistema real en Docker (seguridad, órdenes, facturación, reintentos y peticiones simultáneas, mesas, panel de administración, turnos y coherencia de todos los datos). Pide la contraseña del admin y crea sus propios datos de prueba (incluido un producto temporal que luego borra). Con `-Limpiar` borra al final los datos de prueba que creó. **Nunca toca los productos reales.** Si hay pedidos abiertos que no son de la prueba, se detiene y avisa (con ellos abiertos no se podría cerrar ningún turno de prueba); con **`-ResolverPedidosAbiertos`** los deja en orden (entrega los pagados y cancela los no pagados con un motivo de prueba), así que úsalo solo si son de pruebas.
 
   ```powershell
   powershell -ExecutionPolicy Bypass -File .\scripts\verificar_flujo.ps1 -Limpiar
@@ -398,12 +440,13 @@ Notas para quien programe:
 
 * El token se guarda en `localStorage` del navegador y al cerrar sesión no se invalida en el servidor (vence solo).
 * No hay protección contra intentos repetidos de contraseña en el inicio de sesión.
-* Un pedido solo se puede cancelar completo y sin pagar (no hay cancelar una línea o una tanda).
+* Los productos devueltos no vuelven a ningún inventario (no hay inventario todavía) y una devolución parcial no cambia el pedido de cocina.
+* Una venta solo admite una solicitud pendiente a la vez; para cambiar un producto ya cobrado se hace una devolución parcial y una venta nueva.
 * Si un cobro cae justo entre la lectura del resumen y el cierre del turno, esa factura queda con el turno pero fuera de la foto del cierre (la revisión 13 de `consistencia.sql` lo detecta).
 * Deshacer el pago de una cuenta ya cerrada falla si otra orden ya ocupó la mesa.
 * Los comprobantes de transferencia guardan solo el valor, no la foto.
 * Pendiente de decidir: el resto de la matriz de permisos del cajero.
-* Ideas a futuro: retiros e ingresos de efectivo durante el turno, imprimir o exportar el cierre, comandas e impresión de tickets, inventario, anulaciones / nota crédito, subir imágenes de productos (hoy solo enlace), editar el nombre de cada mesa y factura electrónica ante la DIAN.
+* Ideas a futuro: retiros e ingresos de efectivo durante el turno, imprimir o exportar el cierre, comandas e impresión de tickets, inventario, nota crédito electrónica, subir imágenes de productos (hoy solo enlace), editar el nombre de cada mesa y factura electrónica ante la DIAN.
 
 ---
 

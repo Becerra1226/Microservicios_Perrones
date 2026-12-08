@@ -244,6 +244,8 @@ async function resumenGastos(turno_id) {
     motivo: g.motivo,
     valor: Number(g.valor),
     metodo_pago: g.metodo_pago,
+    categoria_id: g.categoria_id === null || g.categoria_id === undefined ? null : Number(g.categoria_id),
+    categoria: g.categoria || null,
     registrado_por: g.registrado_por,
     creado_en: g.creado_en,
   }));
@@ -440,7 +442,7 @@ router.get("/turnos/actual/gastos", async (req, res) => {
 
 router.post("/turnos/actual/gastos", async (req, res) => {
   try {
-    const { motivo, valor, metodo_pago } = req.body || {};
+    const { motivo, valor, metodo_pago, categoria_id } = req.body || {};
 
     const texto = typeof motivo === "string" ? motivo.trim() : "";
     if (texto.length < MIN_MOTIVO_GASTO || texto.length > MAX_NOTAS) {
@@ -463,6 +465,16 @@ router.post("/turnos/actual/gastos", async (req, res) => {
       });
     }
 
+    // La categoría es opcional; si viene debe existir y estar activa
+    let categoria = null;
+    if (categoria_id !== undefined && categoria_id !== null && categoria_id !== "") {
+      const idCategoria = validarId(categoria_id);
+      const fila = idCategoria ? await turnosModel.getCategoria(idCategoria) : null;
+      if (!fila) return res.status(400).json({ error: "La categoría del gasto no existe" });
+      if (!fila.activa) return res.status(400).json({ error: "Esa categoría está desactivada" });
+      categoria = Number(fila.id);
+    }
+
     const turno = await turnosModel.getTurnoAbierto(req.usuario.sub);
     if (!turno) return res.status(404).json({ error: "No tienes un turno abierto" });
 
@@ -477,6 +489,7 @@ router.post("/turnos/actual/gastos", async (req, res) => {
       motivo: texto,
       valor: pesos,
       metodo_pago: metodo,
+      categoria_id: categoria,
       registrado_por: nombreDe(req.usuario),
     });
     res.status(201).json(await resumenGastos(turno.id));

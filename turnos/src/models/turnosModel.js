@@ -1,4 +1,5 @@
 const mysql = require("mysql2/promise");
+const { periodoAnterior, armarPeriodo, conAnterior, sumarDias } = require("../utils/gastosFijos");
 require("dotenv").config();
 
 const conection = mysql.createPool({
@@ -11,6 +12,16 @@ const conection = mysql.createPool({
 
 // Ya hay un turno abierto para ese usuario (lo garantiza un índice único)
 class TurnoAbiertoError extends Error {}
+
+// Error de categorías y gastos fijos con el código HTTP que corresponde
+class GastoError extends Error {
+  constructor(status, mensaje) {
+    super(mensaje);
+    this.status = status;
+  }
+}
+
+const esDuplicado = (error) => error && (error.code === "ER_DUP_ENTRY" || error.errno === 1062);
 
 const COLUMNAS = `id, usuario_id, usuario_nombre, base_efectivo, conteo_apertura,
   base_esperada, diferencia_apertura, nota_apertura,
@@ -220,18 +231,22 @@ async function borrarComprobante(turno_id, id) {
 }
 
 // ---- Gastos del turno (imprevistos: dinero que sale de la caja o se paga con otro método) ----
-async function agregarGasto(turno_id, { motivo, valor, metodo_pago, registrado_por }) {
+async function agregarGasto(turno_id, { motivo, valor, metodo_pago, categoria_id = null, registrado_por }) {
   const [resultado] = await conection.query(
-    "INSERT INTO gastos (turno_id, motivo, valor, metodo_pago, registrado_por) VALUES (?, ?, ?, ?, ?)",
-    [turno_id, motivo, valor, metodo_pago, registrado_por],
+    `INSERT INTO gastos (turno_id, motivo, valor, metodo_pago, categoria_id, registrado_por)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    [turno_id, motivo, valor, metodo_pago, categoria_id, registrado_por],
   );
   return resultado.insertId;
 }
 
 async function getGastos(turno_id) {
   const [filas] = await conection.query(
-    `SELECT id, motivo, valor, metodo_pago, registrado_por, creado_en
-     FROM gastos WHERE turno_id = ? ORDER BY id`,
+    `SELECT g.id, g.motivo, g.valor, g.metodo_pago, g.categoria_id, c.nombre AS categoria,
+            g.registrado_por, g.creado_en
+     FROM gastos g
+     LEFT JOIN categorias_gasto c ON c.id = g.categoria_id
+     WHERE g.turno_id = ? ORDER BY g.id`,
     [turno_id],
   );
   return filas;
@@ -277,8 +292,228 @@ async function borrarBorrador(turno_id) {
   );
 }
 
+// ---- Categorías de gasto (las administra el ADMIN; nunca se borran, solo se desactivan) ----
+async function listarCategorias(todas = false) {
+  const [filas] = await conection.query(
+    `SELECT id, nombre, activa FROM categorias_gasto ${todas ? "" : "WHERE activa = 1"} ORDER BY id`,
+  );
+  return filas;
+}
+
+async function getCategoria(id) {
+  const [filas] = await conection.query("SELECT id, nombre, activa FROM categorias_gasto WHERE id = ?", [id]);
+  return filas[0] || null;
+}
+
+// Si el nombre ya existe pero estaba desactivada, la vuelve a activar en lugar de repetirla
+async function crearCategoria(nombre) {
+  try {
+    const [resultado] = await conection.query("INSERT INTO categorias_gasto (nombre) VALUES (?)", [nombre]);
+    return { id: resultado.insertId, reactivada: false };
+  } catch (error) {
+    if (!esDuplicado(error)) throw error;
+    const [filas] = await conection.query("SELECT id, activa FROM categorias_gasto WHERE nombre = ?", [nombre]);
+    if (filas[0] && !filas[0].activa) {
+      await conection.query("UPDATE categorias_gasto SET activa = 1 WHERE id = ?", [filas[0].id]);
+      return { id: Number(filas[0].id), reactivada: true };
+    }
+    throw new GastoError(409, "Ya existe una categoría con ese nombre");
+  }
+}
+
+// cambios: { nombre?, activa? }. null si la categoría no existe.
+async function actualizarCategoria(id, cambios) {
+  const sets = [];
+  const valores = [];
+  if (cambios.nombre !== undefined) {
+    sets.push("nombre = ?");
+    valores.push(cambios.nombre);
+  }
+  if (cambios.activa !== undefined) {
+    sets.push("activa = ?");
+    valores.push(cambios.activa ? 1 : 0);
+  }
+  if (sets.length === 0 || !(await getCategoria(id))) return getCategoria(id);
+  try {
+    await conection.query(`UPDATE categorias_gasto SET ${sets.join(", ")} WHERE id = ?`, [...valores, id]);
+  } catch (error) {
+    if (esDuplicado(error)) throw new GastoError(409, "Ya existe una categoría con ese nombre");
+    throw error;
+  }
+  return getCategoria(id);
+}
+
+// ---- Gastos fijos (arriendo, nómina, servicios): los define el ADMIN, no tocan la caja ----
+const COLUMNAS_FIJO = `f.id, f.nombre, f.categoria_id, c.nombre AS categoria, f.valor, f.periodicidad,
+  DATE_FORMAT(f.desde, '%Y-%m-%d') AS desde, DATE_FORMAT(f.hasta, '%Y-%m-%d') AS hasta, f.creado_por`;
+
+async function listarFijos() {
+  const [filas] = await conection.query(
+    `SELECT ${COLUMNAS_FIJO}
+     FROM gastos_fijos f LEFT JOIN categorias_gasto c ON c.id = f.categoria_id
+     ORDER BY (f.hasta IS NULL) DESC, f.nombre, f.desde`,
+  );
+  return filas;
+}
+
+async function getFijo(id) {
+  const [filas] = await conection.query(
+    `SELECT ${COLUMNAS_FIJO}
+     FROM gastos_fijos f LEFT JOIN categorias_gasto c ON c.id = f.categoria_id
+     WHERE f.id = ?`,
+    [id],
+  );
+  return filas[0] || null;
+}
+
+async function crearFijo({ nombre, categoria_id = null, valor, periodicidad, desde, creado_por }) {
+  const [resultado] = await conection.query(
+    `INSERT INTO gastos_fijos (nombre, categoria_id, valor, periodicidad, desde, creado_por)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    [nombre, categoria_id, valor, periodicidad, desde, creado_por],
+  );
+  return resultado.insertId;
+}
+
+// cambios: { nombre?, categoria_id? } (categoria_id null la quita). null si no existe.
+async function actualizarFijo(id, cambios) {
+  const sets = [];
+  const valores = [];
+  if (cambios.nombre !== undefined) {
+    sets.push("nombre = ?");
+    valores.push(cambios.nombre);
+  }
+  if (cambios.categoria_id !== undefined) {
+    sets.push("categoria_id = ?");
+    valores.push(cambios.categoria_id);
+  }
+  if (sets.length > 0) {
+    await conection.query(`UPDATE gastos_fijos SET ${sets.join(", ")} WHERE id = ?`, [...valores, id]);
+  }
+  return getFijo(id);
+}
+
+// Cambia el valor DESDE una fecha sin reescribir el pasado: el gasto actual termina el día anterior y
+// nace otro igual con el valor nuevo. Si la fecha no es posterior al inicio del gasto, solo se corrige
+// el valor (todavía no había aplicado nada con el valor viejo). Devuelve el gasto vigente con el valor
+// nuevo, o null si no existe.
+async function cambiarValorFijo(id, valor, desde) {
+  const conexion = await conection.getConnection();
+  try {
+    await conexion.beginTransaction();
+    const [filas] = await conexion.query(
+      `SELECT id, nombre, categoria_id, periodicidad, valor,
+              DATE_FORMAT(desde, '%Y-%m-%d') AS desde, DATE_FORMAT(hasta, '%Y-%m-%d') AS hasta
+       FROM gastos_fijos WHERE id = ? FOR UPDATE`,
+      [id],
+    );
+    const fijo = filas[0];
+    if (!fijo) {
+      await conexion.rollback();
+      return null;
+    }
+    if (fijo.hasta !== null && fijo.hasta < desde) {
+      throw new GastoError(409, "Ese gasto ya terminó antes de esa fecha");
+    }
+
+    let idVigente = Number(fijo.id);
+    if (desde <= fijo.desde) {
+      await conexion.query("UPDATE gastos_fijos SET valor = ? WHERE id = ?", [valor, id]);
+    } else {
+      // Primero nace el nuevo (hereda el fin que tuviera el viejo) y después el viejo termina el día anterior
+      const [nuevo] = await conexion.query(
+        `INSERT INTO gastos_fijos (nombre, categoria_id, valor, periodicidad, desde, hasta, creado_por)
+         SELECT nombre, categoria_id, ?, periodicidad, ?, hasta, creado_por FROM gastos_fijos WHERE id = ?`,
+        [valor, desde, id],
+      );
+      idVigente = nuevo.insertId;
+      await conexion.query("UPDATE gastos_fijos SET hasta = ? WHERE id = ?", [sumarDias(desde, -1), id]);
+    }
+    await conexion.commit();
+    return getFijo(idVigente);
+  } catch (error) {
+    try {
+      await conexion.rollback();
+    } catch {
+      /* la conexión ya estaba cerrada */
+    }
+    throw error;
+  } finally {
+    conexion.release();
+  }
+}
+
+// El gasto aplica hasta esa fecha (inclusive). null si no existe.
+async function terminarFijo(id, hasta) {
+  await conection.query("UPDATE gastos_fijos SET hasta = ? WHERE id = ?", [hasta, id]);
+  return getFijo(id);
+}
+
+async function borrarFijo(id) {
+  const [resultado] = await conection.query("DELETE FROM gastos_fijos WHERE id = ?", [id]);
+  return resultado.affectedRows === 1;
+}
+
+// ---- Estadísticas: gastos variables (los del turno) + fijos repartidos por día ----
+const ENTRE_FECHAS = "g.creado_en >= ? AND g.creado_en < DATE_ADD(?, INTERVAL 1 DAY)";
+
+async function periodoDeGastos(desde, hasta, categorias) {
+  const [filasCategoria] = await conection.query(
+    `SELECT g.categoria_id, COALESCE(SUM(g.valor), 0) AS total, COUNT(*) AS cantidad
+     FROM gastos g WHERE ${ENTRE_FECHAS} GROUP BY g.categoria_id`,
+    [desde, hasta],
+  );
+  const [filasDia] = await conection.query(
+    `SELECT DATE_FORMAT(g.creado_en, '%Y-%m-%d') AS fecha, COALESCE(SUM(g.valor), 0) AS total
+     FROM gastos g WHERE ${ENTRE_FECHAS} GROUP BY DATE_FORMAT(g.creado_en, '%Y-%m-%d')`,
+    [desde, hasta],
+  );
+  const [fijos] = await conection.query(
+    `SELECT f.id, f.nombre, f.categoria_id, f.valor, f.periodicidad,
+            DATE_FORMAT(f.desde, '%Y-%m-%d') AS desde, DATE_FORMAT(f.hasta, '%Y-%m-%d') AS hasta
+     FROM gastos_fijos f WHERE f.desde <= ? AND (f.hasta IS NULL OR f.hasta >= ?)`,
+    [hasta, desde],
+  );
+  return armarPeriodo({ desde, hasta, filasCategoria, filasDia, fijos, categorias });
+}
+
+// Resumen del rango y, para comparar, el mismo cálculo del periodo anterior de igual largo
+async function resumenDeGastos(desde, hasta) {
+  const categorias = await listarCategorias(true);
+  const anterior = periodoAnterior(desde, hasta);
+  const actual = await periodoDeGastos(desde, hasta, categorias);
+  const previo = await periodoDeGastos(anterior.desde, anterior.hasta, categorias);
+  return conAnterior(actual, previo);
+}
+
+// Los gastos del turno anotados en el rango (los más recientes primero)
+async function getGastosDelRango(desde, hasta, limite = 200) {
+  const [filas] = await conection.query(
+    `SELECT g.id, g.turno_id, g.motivo, g.valor, g.metodo_pago, g.categoria_id, c.nombre AS categoria,
+            g.registrado_por, g.creado_en
+     FROM gastos g LEFT JOIN categorias_gasto c ON c.id = g.categoria_id
+     WHERE ${ENTRE_FECHAS} ORDER BY g.id DESC LIMIT ?`,
+    [desde, hasta, limite],
+  );
+  return filas;
+}
+
 module.exports = {
   contarTurnosAbiertos,
+  listarCategorias,
+  getCategoria,
+  crearCategoria,
+  actualizarCategoria,
+  listarFijos,
+  getFijo,
+  crearFijo,
+  actualizarFijo,
+  cambiarValorFijo,
+  terminarFijo,
+  borrarFijo,
+  resumenDeGastos,
+  getGastosDelRango,
+  GastoError,
   agregarGasto,
   getGastos,
   borrarGasto,

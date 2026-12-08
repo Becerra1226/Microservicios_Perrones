@@ -4,6 +4,7 @@ const express = require("express");
 const morgan = require("morgan");
 const cors = require("cors");
 const turnosController = require("./controllers/turnosController");
+const gastosController = require("./controllers/gastosController");
 const internoController = require("./controllers/internoController");
 const { requireAuth, requireRol } = require("./middlewares/auth");
 const { getSecret } = require("./utils/jwt");
@@ -28,6 +29,7 @@ app.use(internoController);
 app.use(requireRol("ADMIN", "CAJERO"));
 
 app.use(turnosController);
+app.use(gastosController);
 
 const PORT = process.env.PORT || 3005;
 

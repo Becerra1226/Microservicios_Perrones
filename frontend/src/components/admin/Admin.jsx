@@ -3,6 +3,7 @@ import AdminProductos from "./AdminProductos";
 import AdminUsuarios from "./AdminUsuarios";
 import AdminMesas from "./AdminMesas";
 import AdminVentas from "./AdminVentas";
+import AdminGastos from "./AdminGastos";
 import AdminTurnos from "./AdminTurnos";
 import AdminAnulaciones from "./AdminAnulaciones";
 import { SECCIONES_ADMIN } from "./secciones";
@@ -34,6 +35,7 @@ function Admin() {
         <Route path="mesas" element={<AdminMesas />} />
         <Route path="turnos" element={<AdminTurnos />} />
         <Route path="ventas" element={<AdminVentas />} />
+        <Route path="gastos" element={<AdminGastos />} />
         <Route path="anulaciones" element={<AdminAnulaciones />} />
         <Route path="*" element={<Navigate to="productos" replace />} />
       </Routes>

@@ -70,6 +70,17 @@ export const obtenerCancelaciones = async (filtros = {}) => {
   }
 };
 
+// Productos vendidos entre dos fechas AAAA-MM-DD (solo ADMIN):
+// { desde, hasta, ordenes, unidades, total, productos: [{ producto_id, nombre, cantidad, total }] }
+export const obtenerProductosVendidos = async (desde, hasta) => {
+  try {
+    const respuesta = await api.get('/reportes/productos', { params: { desde, hasta } });
+    return respuesta.data;
+  } catch (error) {
+    throw errorDe(error, 'No se pudieron consultar los productos vendidos');
+  }
+};
+
 // Lista de órdenes; acepta filtros: { estado, estado_pago }
 export const obtenerOrdenes = async (filtros = {}) => {
   try {

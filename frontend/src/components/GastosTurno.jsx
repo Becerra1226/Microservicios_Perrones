@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { X } from "lucide-react";
 import { agregarGasto, borrarGasto } from "../API/turnosApi";
+import { obtenerCategorias } from "../API/gastosApi";
 import { METODOS_PAGO, nombreDeMetodo } from "../utils/metodosPago";
 import { fechaHoraCorta } from "../utils/solicitudes";
 import { formatoPesos, mensajeDe } from "../utils/formato";
@@ -16,8 +17,28 @@ function GastosTurno({ gastos, onCambio, puedeAnotar = true, deshabilitado = fal
   const [motivo, setMotivo] = useState("");
   const [valor, setValor] = useState("");
   const [metodo, setMetodo] = useState("EFECTIVO");
+  const [categorias, setCategorias] = useState([]);
+  const [categoria, setCategoria] = useState(null); // null = todavía no se ha tocado (se propone "Otros")
   const [ocupado, setOcupado] = useState(false);
   const [error, setError] = useState("");
+
+  // Las categorías con que se clasifica el gasto. Si no cargan, el gasto se puede anotar igual (sin categoría).
+  useEffect(() => {
+    if (!puedeAnotar) return undefined;
+    let activo = true;
+    const carga = setTimeout(() => {
+      obtenerCategorias()
+        .then((lista) => activo && setCategorias(lista))
+        .catch(() => {});
+    }, 0);
+    return () => {
+      activo = false;
+      clearTimeout(carga);
+    };
+  }, [puedeAnotar]);
+
+  // Si el cajero no escogió, se propone "Otros" (así casi nunca queda un gasto sin clasificar)
+  const categoriaElegida = categoria ?? String(categorias.find((c) => c.nombre === "Otros")?.id ?? "");
 
   const bloqueado = ocupado || deshabilitado;
   const listo = motivo.trim().length >= 3 && Number(valor) > 0;
@@ -27,10 +48,18 @@ function GastosTurno({ gastos, onCambio, puedeAnotar = true, deshabilitado = fal
     setOcupado(true);
     setError("");
     try {
-      onCambio(await agregarGasto({ motivo: motivo.trim(), valor: Number(valor), metodo_pago: metodo }));
+      onCambio(
+        await agregarGasto({
+          motivo: motivo.trim(),
+          valor: Number(valor),
+          metodo_pago: metodo,
+          ...(categoriaElegida ? { categoria_id: Number(categoriaElegida) } : {}),
+        }),
+      );
       setMotivo("");
       setValor("");
       setMetodo("EFECTIVO");
+      setCategoria(null);
       setDesplegado(false);
     } catch (err) {
       setError(mensajeDe(err));
@@ -97,6 +126,22 @@ function GastosTurno({ gastos, onCambio, puedeAnotar = true, deshabilitado = fal
               aria-label="Valor del gasto"
               className="w-36 rounded-lg border border-slate-300 px-3 py-2 text-lg font-bold"
             />
+            {categorias.length > 0 && (
+              <select
+                value={categoriaElegida}
+                onChange={(e) => setCategoria(e.target.value)}
+                disabled={bloqueado}
+                aria-label="Categoría del gasto"
+                className="rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-semibold text-slate-700"
+              >
+                <option value="">Sin categoría</option>
+                {categorias.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.nombre}
+                  </option>
+                ))}
+              </select>
+            )}
             <select
               value={metodo}
               onChange={(e) => setMetodo(e.target.value)}
@@ -138,6 +183,7 @@ function GastosTurno({ gastos, onCambio, puedeAnotar = true, deshabilitado = fal
               <span className="min-w-0">
                 <span className="block truncate font-medium text-slate-800">{g.motivo}</span>
                 <span className="block text-xs text-slate-400">
+                  {g.categoria ? `${g.categoria} · ` : ""}
                   {nombreDeMetodo(g.metodo_pago)} · {fechaHoraCorta(g.creado_en)} · {g.registrado_por}
                 </span>
               </span>

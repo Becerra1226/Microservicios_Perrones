@@ -911,6 +911,32 @@ async function getFechaHoy(diasAtras = 0) {
   return filas[0].fecha;
 }
 
+// Productos vendidos entre dos fechas (YYYY-MM-DD, ambas incluidas): solo pedidos ya pagados y no
+// anulados ni cancelados. Cuenta por el día en que se tomó el pedido (el pago no guarda su propia
+// fecha aquí). Los productos que se cancelaron de un pedido ya no están en el detalle.
+async function getProductosVendidos({ desde, hasta }) {
+  const donde = `o.estado_pago = 'PAGADA' AND o.estado <> 'CANCELADA'
+    AND o.fecha_creacion >= ? AND o.fecha_creacion < DATE_ADD(?, INTERVAL 1 DAY)`;
+
+  const [productos] = await conection.query(
+    `SELECT d.producto_id, MAX(d.nombre_producto) AS nombre,
+            SUM(d.cantidad) AS cantidad, SUM(d.subtotal) AS total
+     FROM detalle_orden d
+     JOIN ordenes o ON o.id = d.orden_id
+     WHERE ${donde}
+     GROUP BY d.producto_id
+     ORDER BY cantidad DESC, total DESC, nombre`,
+    [desde, hasta],
+  );
+
+  const [cuenta] = await conection.query(
+    `SELECT COUNT(*) AS ordenes FROM ordenes o WHERE ${donde}`,
+    [desde, hasta],
+  );
+
+  return { productos, ordenes: Number(cuenta[0].ordenes) };
+}
+
 // =========================================
 // Eliminar orden
 // =========================================
@@ -948,6 +974,7 @@ module.exports = {
   cambiarProducto,
   getCambiosDeOrden,
   getFechaHoy,
+  getProductosVendidos,
   CancelacionError,
   CambioError,
   deleteOrden,

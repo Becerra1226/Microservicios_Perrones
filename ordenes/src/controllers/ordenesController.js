@@ -616,6 +616,52 @@ router.get("/cancelaciones", requireRol("ADMIN"), async (req, res) => {
   }
 });
 
+// Productos más vendidos entre dos fechas (solo ADMIN). Sin fechas: hoy.
+// GET /reportes/productos?desde=YYYY-MM-DD&hasta=YYYY-MM-DD
+// { desde, hasta, ordenes, unidades, total, productos: [{ producto_id, nombre, cantidad, total }] }
+const MAX_DIAS_REPORTE = 366;
+router.get("/reportes/productos", requireRol("ADMIN"), async (req, res) => {
+  try {
+    const hoy = await ordenesModel.getFechaHoy();
+    const desde = req.query.desde !== undefined ? req.query.desde : hoy;
+    const hasta = req.query.hasta !== undefined ? req.query.hasta : desde;
+
+    if (!fechaValida(desde) || !fechaValida(hasta)) {
+      return res.status(400).json({ error: "Las fechas deben tener el formato AAAA-MM-DD" });
+    }
+    if (desde > hasta) {
+      return res.status(400).json({ error: "La fecha inicial no puede ser posterior a la final" });
+    }
+    const dias = (new Date(`${hasta}T00:00:00Z`) - new Date(`${desde}T00:00:00Z`)) / 86400000 + 1;
+    if (dias > MAX_DIAS_REPORTE) {
+      return res.status(400).json({ error: `El rango no puede pasar de ${MAX_DIAS_REPORTE} días` });
+    }
+
+    const { productos, ordenes } = await ordenesModel.getProductosVendidos({ desde, hasta });
+    const lista = productos.map((p) => ({
+      producto_id: Number(p.producto_id),
+      nombre: p.nombre,
+      cantidad: Number(p.cantidad),
+      total: Number(p.total),
+    }));
+
+    res.json({
+      desde,
+      hasta,
+      ordenes,
+      unidades: lista.reduce((suma, p) => suma + p.cantidad, 0),
+      total: lista.reduce((suma, p) => suma + p.total, 0),
+      productos: lista,
+    });
+  } catch (error) {
+    console.error(error);
+
+    res.status(500).json({
+      error: "Error al obtener los productos vendidos",
+    });
+  }
+});
+
 router.get("/ordenes/:id", async (req, res) => {
   try {
     const id = req.params.id;

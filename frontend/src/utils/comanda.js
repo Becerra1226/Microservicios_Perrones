@@ -27,16 +27,18 @@ export function lineasDeCarrito(carrito) {
   });
 }
 
-// Las líneas de una orden ya guardada (las que devuelve el servidor). Las notas guardadas
-// en el navegador ({ nombre, sin }) se pegan al producto que tiene ese nombre.
+// Las líneas de una orden ya guardada (las que devuelve el servidor, con sus notas en `sin`).
+// Los pedidos anteriores a esa mejora tenían las notas solo en el navegador ({ nombre, sin }):
+// si el servidor no trae notas, se pegan al producto que tiene ese nombre.
 export function lineasDeDetalle(detalle, notas = []) {
   return (detalle || []).map((linea) => {
+    const delServidor = Array.isArray(linea.sin) ? linea.sin : [];
     const nota = (notas || []).find((n) => n.nombre === linea.nombre_producto);
     return {
       cantidad: Number(linea.cantidad) || 1,
       nombre: linea.nombre_producto,
       extras: [],
-      sin: nota ? [...nota.sin] : [],
+      sin: delServidor.length > 0 ? [...delServidor] : nota ? [...nota.sin] : [],
     };
   });
 }

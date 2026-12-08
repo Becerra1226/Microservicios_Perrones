@@ -14,7 +14,7 @@ import {
   ArrowRightLeft,
   Printer,
 } from "lucide-react";
-import { obtenerMesas, obtenerMesa, cambiarEstado, cancelarPedido } from "../API/ordenesApi";
+import { obtenerMesas, obtenerMesa, cambiarEstado, cancelarPedido, obtenerTurnoAbierto } from "../API/ordenesApi";
 import ModalMotivo from "./ModalMotivo";
 import ModalCancelarProducto from "./ModalCancelarProducto";
 import ModalCambiarProducto from "./ModalCambiarProducto";
@@ -95,6 +95,8 @@ function Mesas() {
   const [lineaACancelar, setLineaACancelar] = useState(null); // línea cuyo producto se quiere cancelar
   const [lineaACambiar, setLineaACambiar] = useState(null); // línea cuyo producto se cambia por otro (pedido ya pagado)
   const [aviso, setAviso] = useState(""); // resultado de la última cancelación
+  // Solo para el mesero: sin un turno de caja abierto no puede tomar pedidos (false = no hay turno)
+  const [turnoAbierto, setTurnoAbierto] = useState(true);
 
   // Para que una respuesta tardía no pise el panel de otra mesa
   const seleccionadaRef = useRef(null);
@@ -116,6 +118,12 @@ function Mesas() {
       const lista = await obtenerMesas();
       setMesas(lista);
       setError("");
+
+      // El mesero necesita que alguien tenga la caja abierta; se revisa con cada refresco
+      if (esMesero()) {
+        const hay = await obtenerTurnoAbierto();
+        if (hay !== null) setTurnoAbierto(hay);
+      }
 
       // Las notas de pedidos que ya se cerraron no hacen falta
       limpiarNotasViejas(
@@ -151,6 +159,7 @@ function Mesas() {
   const abrirPanel = (mesa) => {
     // Mesa libre: no hay nada que ver, se pasa directo a tomar el pedido
     if (!mesa.orden) {
+      if (esMesero() && !turnoAbierto) return; // el aviso de arriba explica por qué
       navigate("/pedido", { state: { mesa: mesa.numero } });
       return;
     }
@@ -262,6 +271,12 @@ function Mesas() {
         </div>
       </div>
 
+      {mesero && !turnoAbierto && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+          No hay un turno de caja abierto. Cuando la cajera abra su turno podrás tomar pedidos.
+        </div>
+      )}
+
       {error && (
         <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
           {error}
@@ -361,7 +376,8 @@ function Mesas() {
                   <p className="text-slate-500">Esta mesa está libre.</p>
                   <button
                     onClick={tomarPedido}
-                    className="w-full rounded-xl bg-slate-900 py-3 font-bold text-white hover:bg-slate-700 cursor-pointer"
+                    disabled={mesero && !turnoAbierto}
+                    className="w-full rounded-xl bg-slate-900 py-3 font-bold text-white hover:bg-slate-700 disabled:opacity-50 cursor-pointer"
                   >
                     Tomar pedido
                   </button>
@@ -408,6 +424,13 @@ function Mesas() {
                           lineas.find((l) => l.tomado_por_nombre)?.tomado_por_nombre ??
                           quienTomoLocal[ronda] ??
                           null;
+                        // Las notas ("sin cebolla") las guarda el servidor con cada línea; las que
+                        // quedaron en este navegador solo se usan en pedidos anteriores a eso
+                        const notasServidor = lineas
+                          .filter((l) => Array.isArray(l.sin) && l.sin.length > 0)
+                          .map((l) => ({ nombre: l.nombre_producto, sin: l.sin }));
+                        const notasTanda =
+                          notasServidor.length > 0 ? notasServidor : notas[ronda] || [];
                         return (
                         <div
                           key={ronda}
@@ -490,9 +513,9 @@ function Mesas() {
                               </li>
                             ))}
                           </ul>
-                          {(notas[ronda] || []).length > 0 && (
+                          {notasTanda.length > 0 && (
                             <div className="mt-2 border-t border-dashed border-slate-200 pt-2 space-y-0.5">
-                              {notas[ronda].map((nota, i) => (
+                              {notasTanda.map((nota, i) => (
                                 <p key={i} className="text-xs text-red-600">
                                   {nota.nombre}: {nota.sin.join(", ")}
                                 </p>
@@ -573,7 +596,7 @@ function Mesas() {
                         <div className={mesero ? "grid grid-cols-1 gap-2" : "grid grid-cols-2 gap-2"}>
                           <button
                             onClick={agregarProductos}
-                            disabled={trabajando}
+                            disabled={trabajando || (mesero && !turnoAbierto)}
                             className="flex items-center justify-center gap-2 rounded-xl border border-slate-300 py-3 text-sm font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
                           >
                             <Plus className="w-4 h-4" />

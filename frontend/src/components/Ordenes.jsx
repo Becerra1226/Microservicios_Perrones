@@ -8,7 +8,7 @@ import {
   iniciarContexto,
   limpiarVentaEnCurso,
 } from "../utils/pedido";
-import { guardarNotas, guardarQuienTomo } from "../utils/notasPedido";
+import { guardarQuienTomo } from "../utils/notasPedido";
 import { obtenerUsuarioSesion } from "../API/http";
 import { esMesero } from "../utils/rol";
 import {
@@ -219,7 +219,6 @@ function Ordenes() {
         mesa: contexto.mesa,
         paga_al_final: true,
       });
-      guardarNotas(creada.orden_id, 1, orden);
       const tomo = obtenerUsuarioSesion()?.nombre ?? null;
       guardarQuienTomo(creada.orden_id, 1, tomo);
       imprimirComanda(
@@ -250,7 +249,6 @@ function Ordenes() {
         contexto.ordenId,
         armarProductos(orden),
       );
-      guardarNotas(contexto.ordenId, resultado.ronda, orden);
       const tomo = obtenerUsuarioSesion()?.nombre ?? null;
       guardarQuienTomo(contexto.ordenId, resultado.ronda, tomo);
       imprimirComanda(

@@ -8,7 +8,11 @@ export function armarProductos(carrito) {
   const productos = [];
 
   carrito.forEach((item) => {
-    productos.push({ producto_id: item.id, cantidad: item.cantidad });
+    // Lo que el cliente no quiere ("Sin cebolla") viaja con el producto: lo guarda el servidor
+    // para que la cajera lo vea y la comanda lo traiga desde cualquier equipo.
+    const linea = { producto_id: item.id, cantidad: item.cantidad };
+    if (item.sin && item.sin.length > 0) linea.sin = [...item.sin];
+    productos.push(linea);
 
     const extrasAgrupados = {};
     item.extras.forEach((ext) => {

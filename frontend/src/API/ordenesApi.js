@@ -116,6 +116,17 @@ export const obtenerMesas = async () => {
   }
 };
 
+// ¿Hay algún turno de caja abierto? El mesero solo puede tomar pedidos si lo hay.
+// Si no se puede saber, devuelve null (la pantalla no bloquea; el servidor decide al enviar).
+export const obtenerTurnoAbierto = async () => {
+  try {
+    const respuesta = await api.get('/turno-abierto');
+    return respuesta.data.abierto === true;
+  } catch {
+    return null;
+  }
+};
+
 // Una mesa con su orden abierta y el detalle de la orden (con la tanda de cada línea)
 export const obtenerMesa = async (numero) => {
   try {

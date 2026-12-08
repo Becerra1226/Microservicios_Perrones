@@ -28,7 +28,7 @@ import {
   leerContexto,
   limpiarVentaEnCurso,
 } from "../utils/pedido";
-import { guardarNotas, guardarQuienTomo } from "../utils/notasPedido";
+import { guardarQuienTomo } from "../utils/notasPedido";
 import { obtenerUsuarioSesion } from "../API/http";
 import {
   armarComanda,
@@ -406,9 +406,8 @@ function PasarelaPagoVista({
           cancelarOrden,
         }));
 
-        // Las notas ("sin cebolla"...) quedan en este navegador para el panel de la mesa
+        // Las notas ("sin cebolla"...) ya las guarda el servidor junto con el pedido
         if (mesa !== null) {
-          guardarNotas(ordenId, 1, orden);
           guardarQuienTomo(ordenId, 1, obtenerUsuarioSesion()?.nombre);
         }
       }

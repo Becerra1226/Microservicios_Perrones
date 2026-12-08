@@ -64,6 +64,7 @@ if (-not $ClaveInterna) {
 $script:pasan = 0
 $script:fallan = 0
 $script:inventarioProbado = $false
+$script:gastosProbados = $false
 $script:ordenesCreadas = @()
 $script:facturasCreadas = @()
 $script:clavesUsadas = @()
@@ -1464,6 +1465,179 @@ if ($invBase.Status -eq 0) {
   }
 }
 
+Titulo "14c. Gastos (categorias, fijos, estadisticas) y productos mas vendidos"
+$gcBase = Invoke-Api "GET" "$TurnosUrl/gastos/categorias?todas=1" $null $token $null
+if (($gcBase.Status -eq 0) -or ($gcBase.Status -eq 404)) {
+  Write-Host "  (no existen las rutas de gastos en ${TurnosUrl}: se omite esta parte. Aplica la migracion 015 y reconstruye turnos)" -ForegroundColor Yellow
+} else {
+  $script:gastosProbados = $true
+  $sufG = [guid]::NewGuid().ToString().Substring(0, 6)
+  $nCat = "ZZ Prueba cat $sufG"
+  $nFijo = "ZZ Prueba fijo $sufG"
+  Check "listar las categorias (ADMIN, todas) -> 200 y trae las de ejemplo" (($gcBase.Status -eq 200) -and (@($gcBase.Data.lista).Count -ge 1)) ("estado " + $gcBase.Status + " " + $gcBase.Text)
+  Check "sin token no se ven las categorias -> 401" ((Invoke-Api "GET" "$TurnosUrl/gastos/categorias" $null $null $null).Status -eq 401)
+  Check "una categoria de un solo caracter -> 400" ((Invoke-Api "POST" "$TurnosUrl/gastos/categorias" @{ nombre = "a" } $token $null).Status -eq 400)
+  $cc = Invoke-Api "POST" "$TurnosUrl/gastos/categorias" @{ nombre = $nCat } $token $null
+  Check "crear una categoria -> 201" (($cc.Status -eq 201) -and ($cc.Data.activa -eq $true)) ("estado " + $cc.Status + " " + $cc.Text)
+  Check "la misma categoria con otras mayusculas -> 409" ((Invoke-Api "POST" "$TurnosUrl/gastos/categorias" @{ nombre = $nCat.ToUpper() } $token $null).Status -eq 409)
+  $idCat = 0
+  if ($cc.Status -eq 201) { $idCat = [int]$cc.Data.id }
+  if ($idCat -gt 0) {
+    Check "desactivar la categoria -> 200" ((Invoke-Api "PATCH" "$TurnosUrl/gastos/categorias/$idCat" @{ activa = $false } $token $null).Data.activa -eq $false)
+    Check "crearla otra vez la reactiva (200)" (((Invoke-Api "POST" "$TurnosUrl/gastos/categorias" @{ nombre = $nCat } $token $null)).Data.reactivada -eq $true)
+    Check "PATCH sin cambios -> 400" ((Invoke-Api "PATCH" "$TurnosUrl/gastos/categorias/$idCat" @{} $token $null).Status -eq 400)
+    Check "una categoria que no existe -> 404" ((Invoke-Api "PATCH" "$TurnosUrl/gastos/categorias/999999999" @{ activa = $true } $token $null).Status -eq 404)
+  }
+
+  # --- cajero de prueba: ve las categorias activas, pero no administra ni ve estadisticas ---
+  $correoG = "cajero.prueba.gastos@perrones.local"
+  $passG = "Cajero123!"
+  $gId = 0
+  $ug = Invoke-Api "POST" "$UsuariosUrl/usuarios" @{ nombre = "Prueba"; apellido = "Gastos"; correo = $correoG; telefono = "3000000005"; password = $passG; rol = "CAJERO" } $token $null
+  if ($ug.Status -eq 201) {
+    $gId = [int]$ug.Data.insertId
+  } else {
+    $previoG = @((Invoke-Api "GET" "$UsuariosUrl/usuarios" $null $token $null).Data) | Where-Object { $_.correo -eq $correoG } | Select-Object -First 1
+    if ($previoG) { $gId = [int]$previoG.id }
+  }
+  $lg = Invoke-Api "POST" "$UsuariosUrl/usuarios/login" @{ correo = $correoG; password = $passG } $null $null
+  Check "crear el cajero de prueba de gastos y entrar" (($lg.Status -eq 200) -and $lg.Data.token) ("estado " + $lg.Status + " " + $lg.Text)
+  if (($lg.Status -eq 200) -and $lg.Data.token) {
+    $tg = $lg.Data.token
+    $cl = Invoke-Api "GET" "$TurnosUrl/gastos/categorias" $null $tg $null
+    Check "el cajero ve las categorias activas -> 200" (($cl.Status -eq 200) -and (@($cl.Data.lista | Where-Object { $_.activa -eq $false }).Count -eq 0)) ("estado " + $cl.Status)
+    Check "el cajero no puede pedir las desactivadas (todas=1 se ignora)" (@((Invoke-Api "GET" "$TurnosUrl/gastos/categorias?todas=1" $null $tg $null).Data.lista | Where-Object { $_.activa -eq $false }).Count -eq 0)
+    Check "el cajero no crea categorias -> 403" ((Invoke-Api "POST" "$TurnosUrl/gastos/categorias" @{ nombre = "ZZ Prueba intruso" } $tg $null).Status -eq 403)
+    Check "el cajero no ve los gastos fijos -> 403" ((Invoke-Api "GET" "$TurnosUrl/gastos/fijos" $null $tg $null).Status -eq 403)
+    Check "el cajero no crea gastos fijos -> 403" ((Invoke-Api "POST" "$TurnosUrl/gastos/fijos" @{ nombre = "ZZ Prueba intruso"; valor = 1000 } $tg $null).Status -eq 403)
+    Check "el cajero no ve las estadisticas de gastos -> 403" ((Invoke-Api "GET" "$TurnosUrl/gastos/resumen" $null $tg $null).Status -eq 403)
+    Check "el cajero no ve los productos mas vendidos -> 403" ((Invoke-Api "GET" "$OrdenesUrl/reportes/productos" $null $tg $null).Status -eq 403)
+
+    # gasto del turno con categoria
+    $abG = Invoke-Api "POST" "$TurnosUrl/turnos/abrir" @{ base_efectivo = 0; nota = "prueba de gastos (verificar_flujo)" } $tg $null
+    Check "el cajero abre su turno -> 201" ($abG.Status -eq 201) ("estado " + $abG.Status + " " + $abG.Text)
+    if (($abG.Status -eq 201) -and ($idCat -gt 0)) {
+      $turnoG = [int64]$abG.Data.turno.id
+      $script:turnosCreados += $turnoG
+      $ggUrl = "$TurnosUrl/turnos/actual/gastos"
+      Check "gasto con una categoria que no existe -> 400" ((Invoke-Api "POST" $ggUrl @{ motivo = "Prueba: hielo"; valor = 8000; categoria_id = 999999999 } $tg $null).Status -eq 400)
+      Check "gasto con la categoria escrita como texto -> 400" ((Invoke-Api "POST" $ggUrl @{ motivo = "Prueba: hielo"; valor = 8000; categoria_id = "abc" } $tg $null).Status -eq 400)
+      $g1 = Invoke-Api "POST" $ggUrl @{ motivo = "Prueba: hielo con categoria"; valor = 8000; categoria_id = $idCat } $tg $null
+      Check "gasto con categoria -> 201 y la lista devuelve su nombre" (($g1.Status -eq 201) -and (@($g1.Data.lista)[-1].categoria -eq $nCat)) ("estado " + $g1.Status + " " + $g1.Text)
+      $g2 = Invoke-Api "POST" $ggUrl @{ motivo = "Prueba: gasto sin categoria"; valor = 2000 } $tg $null
+      Check "gasto sin categoria sigue valiendo -> 201 y la categoria queda vacia" (($g2.Status -eq 201) -and ($null -eq @($g2.Data.lista)[-1].categoria)) ("estado " + $g2.Status + " " + $g2.Text)
+      Check "una categoria desactivada no se puede usar en un gasto -> 400" (((Invoke-Api "PATCH" "$TurnosUrl/gastos/categorias/$idCat" @{ activa = $false } $token $null).Status -eq 200) -and ((Invoke-Api "POST" $ggUrl @{ motivo = "Prueba: con categoria apagada"; valor = 1000; categoria_id = $idCat } $tg $null).Status -eq 400))
+      $null = Invoke-Api "PATCH" "$TurnosUrl/gastos/categorias/$idCat" @{ activa = $true } $token $null
+    }
+
+    # --- gastos fijos ---
+    $fUrl = "$TurnosUrl/gastos/fijos"
+    Check "fijo sin nombre -> 400" ((Invoke-Api "POST" $fUrl @{ valor = 1000 } $token $null).Status -eq 400)
+    Check "fijo de valor 0 -> 400" ((Invoke-Api "POST" $fUrl @{ nombre = $nFijo; valor = 0 } $token $null).Status -eq 400)
+    Check "fijo con decimales -> 400" ((Invoke-Api "POST" $fUrl @{ nombre = $nFijo; valor = 10.5 } $token $null).Status -eq 400)
+    Check "fijo con periodicidad inventada -> 400" ((Invoke-Api "POST" $fUrl @{ nombre = $nFijo; valor = 1000; periodicidad = "ANUAL" } $token $null).Status -eq 400)
+    Check "fijo con fecha imposible -> 400" ((Invoke-Api "POST" $fUrl @{ nombre = $nFijo; valor = 1000; desde = "2026-02-31" } $token $null).Status -eq 400)
+    Check "fijo con una categoria que no existe -> 400" ((Invoke-Api "POST" $fUrl @{ nombre = $nFijo; valor = 1000; categoria_id = 999999999 } $token $null).Status -eq 400)
+    $f1 = Invoke-Api "POST" $fUrl @{ nombre = $nFijo; valor = 1000000; periodicidad = "MENSUAL"; desde = "2026-01-01"; categoria_id = $idCat } $token $null
+    Check "crear un fijo mensual de 1.000.000 desde enero -> 201 y vigente" (($f1.Status -eq 201) -and ($f1.Data.vigente -eq $true) -and ($f1.Data.categoria -eq $nCat)) ("estado " + $f1.Status + " " + $f1.Text)
+    $f2 = Invoke-Api "POST" $fUrl @{ nombre = ($nFijo + " semanal"); valor = 70000; periodicidad = "SEMANAL"; desde = "2026-01-01" } $token $null
+    Check "crear un fijo semanal de 70.000 -> 201" ($f2.Status -eq 201) ("estado " + $f2.Status + " " + $f2.Text)
+    if (($f1.Status -eq 201) -and ($f2.Status -eq 201)) {
+      $idF1 = [int]$f1.Data.id
+      $idF2 = [int]$f2.Data.id
+      $lf = Invoke-Api "GET" $fUrl $null $token $null
+      Check "la lista de fijos trae la fecha de hoy y los dos nuevos" (($lf.Status -eq 200) -and $lf.Data.hoy -and (@($lf.Data.lista | Where-Object { $_.nombre -like "ZZ Prueba fijo $sufG*" }).Count -eq 2)) ("estado " + $lf.Status)
+      $hoyG = [string]$lf.Data.hoy
+
+      # estadisticas: un mes completo suma EXACTO el valor
+      $rUrl = "$TurnosUrl/gastos/resumen"
+      Check "estadisticas con el rango al reves -> 400" ((Invoke-Api "GET" "${rUrl}?desde=2026-02-10&hasta=2026-02-01" $null $token $null).Status -eq 400)
+      Check "estadisticas con fecha mal escrita -> 400" ((Invoke-Api "GET" "${rUrl}?desde=hoy" $null $token $null).Status -eq 400)
+      Check "estadisticas de mas de 366 dias -> 400" ((Invoke-Api "GET" "${rUrl}?desde=2025-01-01&hasta=2026-12-31" $null $token $null).Status -eq 400)
+      $rEne = Invoke-Api "GET" "${rUrl}?desde=2026-01-01&hasta=2026-01-31" $null $token $null
+      Check "estadisticas de enero -> 200" ($rEne.Status -eq 200) ("estado " + $rEne.Status + " " + $rEne.Text)
+      if ($rEne.Status -eq 200) {
+        $mEne = @($rEne.Data.fijos_detalle | Where-Object { $_.id -eq $idF1 })
+        Check "enero completo: el fijo mensual suma exactamente 1.000.000" (($mEne.Count -eq 1) -and ([int64]$mEne[0].causado -eq 1000000)) ("causado " + ($mEne | ForEach-Object { $_.causado }))
+        Check "enero: 31 dias en la grafica y total = variables + fijos" ((@($rEne.Data.por_dia).Count -eq 31) -and ([int64]$rEne.Data.total -eq ([int64]$rEne.Data.variables.total + [int64]$rEne.Data.fijos.total)))
+        $sumCat = 0
+        foreach ($c in @($rEne.Data.por_categoria)) { $sumCat += [int64]$c.total }
+        Check "enero: la suma de las categorias es el total" ($sumCat -eq [int64]$rEne.Data.total) ("categorias " + $sumCat + " total " + $rEne.Data.total)
+        Check "enero: viene el resumen del periodo anterior para comparar" (($null -ne $rEne.Data.anterior) -and ($rEne.Data.anterior.hasta -eq "2025-12-31"))
+      }
+      $rSem = Invoke-Api "GET" "${rUrl}?desde=2026-01-05&hasta=2026-01-11" $null $token $null
+      $mSem = @($rSem.Data.fijos_detalle | Where-Object { $_.id -eq $idF2 })
+      Check "una semana de lunes a domingo: el fijo semanal suma exactamente 70.000" (($rSem.Status -eq 200) -and ($mSem.Count -eq 1) -and ([int64]$mSem[0].causado -eq 70000)) ("estado " + $rSem.Status)
+      $rHoy = Invoke-Api "GET" "${rUrl}?desde=$hoyG&hasta=$hoyG" $null $token $null
+      $cHoy = @($rHoy.Data.por_categoria | Where-Object { $_.nombre -eq $nCat })
+      Check "hoy: el gasto del turno aparece en su categoria (8.000 variables)" (($rHoy.Status -eq 200) -and ($cHoy.Count -eq 1) -and ([int64]$cHoy[0].variables -eq 8000)) ("estado " + $rHoy.Status + " " + $rHoy.Text)
+      Check "hoy: la lista trae los gastos de los turnos con su categoria" (@($rHoy.Data.lista | Where-Object { $_.categoria -eq $nCat }).Count -ge 1)
+
+      # cambiar el valor desde junio: lo anterior no se reescribe
+      Check "cambiar el valor con 0 -> 400" ((Invoke-Api "POST" "$fUrl/$idF1/valor" @{ valor = 0 } $token $null).Status -eq 400)
+      $cv = Invoke-Api "POST" "$fUrl/$idF1/valor" @{ valor = 1200000; desde = "2026-06-01" } $token $null
+      Check "cambiar el valor a 1.200.000 desde junio -> 200 y nace un registro nuevo" (($cv.Status -eq 200) -and ([int]$cv.Data.id -ne $idF1) -and ([int64]$cv.Data.valor -eq 1200000)) ("estado " + $cv.Status + " " + $cv.Text)
+      if ($cv.Status -eq 200) {
+        $idF1b = [int]$cv.Data.id
+        $rMay = Invoke-Api "GET" "${rUrl}?desde=2026-05-01&hasta=2026-05-31" $null $token $null
+        $sMay = 0
+        foreach ($d in @($rMay.Data.fijos_detalle | Where-Object { $_.nombre -eq $nFijo })) { $sMay += [int64]$d.causado }
+        Check "mayo sigue costando 1.000.000 (el pasado no cambia)" ($sMay -eq 1000000) ("mayo " + $sMay)
+        $rJun = Invoke-Api "GET" "${rUrl}?desde=2026-06-01&hasta=2026-06-30" $null $token $null
+        $sJun = 0
+        foreach ($d in @($rJun.Data.fijos_detalle | Where-Object { $_.nombre -eq $nFijo })) { $sJun += [int64]$d.causado }
+        Check "junio ya cuesta 1.200.000" ($sJun -eq 1200000) ("junio " + $sJun)
+
+        $te = Invoke-Api "POST" "$fUrl/$idF1b/terminar" @{ hasta = "2026-06-30" } $token $null
+        Check "terminar el fijo hasta el 30 de junio -> 200" (($te.Status -eq 200) -and ($te.Data.hasta -eq "2026-06-30")) ("estado " + $te.Status + " " + $te.Text)
+        $rJul = Invoke-Api "GET" "${rUrl}?desde=2026-07-01&hasta=2026-07-31" $null $token $null
+        Check "julio ya no cuenta ese fijo" (@($rJul.Data.fijos_detalle | Where-Object { $_.nombre -eq $nFijo }).Count -eq 0)
+        Check "terminar antes de empezar -> 400" ((Invoke-Api "POST" "$fUrl/$idF1b/terminar" @{ hasta = "2020-01-01" } $token $null).Status -eq 400)
+        Check "cambiar el valor de uno que ya termino antes de esa fecha -> 409" ((Invoke-Api "POST" "$fUrl/$idF1b/valor" @{ valor = 5000; desde = "2027-01-01" } $token $null).Status -eq 409)
+        $null = Invoke-Api "DELETE" "$fUrl/$idF1b" $null $token $null
+      }
+      $pa = Invoke-Api "PATCH" "$fUrl/$idF2" @{ nombre = ($nFijo + " renombrado"); categoria_id = $null } $token $null
+      Check "editar nombre y quitar la categoria -> 200" (($pa.Status -eq 200) -and ($pa.Data.nombre -like "*renombrado") -and ($null -eq $pa.Data.categoria_id)) ("estado " + $pa.Status + " " + $pa.Text)
+      Check "PATCH de un fijo que no existe -> 404" ((Invoke-Api "PATCH" "$fUrl/999999999" @{ nombre = "ZZ Prueba nada" } $token $null).Status -eq 404)
+      Check "borrar el fijo semanal -> 200" ((Invoke-Api "DELETE" "$fUrl/$idF2" $null $token $null).Status -eq 200)
+      Check "borrarlo otra vez -> 404" ((Invoke-Api "DELETE" "$fUrl/$idF2" $null $token $null).Status -eq 404)
+      Check "borrar el fijo mensual -> 200" ((Invoke-Api "DELETE" "$fUrl/$idF1" $null $token $null).Status -eq 200)
+    }
+
+    # --- productos mas vendidos (servicio ordenes) ---
+    if ($abG.Status -eq 201) {
+      $rpv = Invoke-Api "POST" "$ProductosUrl/productos" @{ nombre = "ZZ prueba vendidos $sufG"; precio = 2000; categoria = "Extras"; descripcion = "se borra al final"; imagen = "" } $token $null
+      Check "crear un producto de prueba para el ranking" ($rpv.Status -eq 201) ("estado " + $rpv.Status + " " + $rpv.Text)
+      if ($rpv.Status -eq 201) {
+        $pidV = [int]$rpv.Data.producto.id
+        $oV1 = Nueva-Orden $tg $pidV 3
+        $fV1 = Facturar $tg ([int64]$oV1.Data.orden_id) @(@{ metodo_pago = "EFECTIVO"; valor = 6000 }) 0 $null
+        $oV2 = Nueva-Orden $tg $pidV 5
+        Check "una venta cobrada (3 x 2.000) y un pedido sin cobrar (5)" (($oV1.Status -eq 201) -and ($fV1.Status -eq 201) -and ($oV2.Status -eq 201)) ("estados " + $oV1.Status + "," + $fV1.Status + "," + $oV2.Status)
+        $pvUrl = "$OrdenesUrl/reportes/productos"
+        Check "productos vendidos con fecha mal escrita -> 400" ((Invoke-Api "GET" "${pvUrl}?desde=ayer" $null $token $null).Status -eq 400)
+        Check "productos vendidos con el rango al reves -> 400" ((Invoke-Api "GET" "${pvUrl}?desde=2026-02-10&hasta=2026-02-01" $null $token $null).Status -eq 400)
+        Check "productos vendidos de mas de 366 dias -> 400" ((Invoke-Api "GET" "${pvUrl}?desde=2025-01-01&hasta=2026-12-31" $null $token $null).Status -eq 400)
+        $pv = Invoke-Api "GET" "${pvUrl}?desde=$hoyG&hasta=$hoyG" $null $token $null
+        $mpv = @($pv.Data.productos | Where-Object { $_.producto_id -eq $pidV })
+        Check "el ranking cuenta solo lo cobrado: 3 unidades y 6.000 (el pedido sin cobrar no cuenta)" (($pv.Status -eq 200) -and ($mpv.Count -eq 1) -and ([int]$mpv[0].cantidad -eq 3) -and ([int64]$mpv[0].total -eq 6000)) ("estado " + $pv.Status + " " + $pv.Text)
+        Check "trae pedidos cobrados, unidades y total del rango" (([int]$pv.Data.ordenes -ge 1) -and ([int]$pv.Data.unidades -ge 3) -and ([int64]$pv.Data.total -ge 6000))
+        Check "el ranking viene de mayor a menor cantidad" ((@($pv.Data.productos | ForEach-Object { [int]$_.cantidad }) -join ",") -eq ((@($pv.Data.productos | ForEach-Object { [int]$_.cantidad }) | Sort-Object -Descending) -join ","))
+        Check "cancelar el pedido sin cobrar -> 200" ((Cambiar-Estado $tg ([int64]$oV2.Data.orden_id) "CANCELADA").Status -eq 200)
+        $pv2 = Invoke-Api "GET" "${pvUrl}?desde=$hoyG&hasta=$hoyG" $null $token $null
+        Check "cancelado tampoco cuenta (sigue en 3 unidades)" ([int](@($pv2.Data.productos | Where-Object { $_.producto_id -eq $pidV })[0].cantidad) -eq 3)
+        $null = Cambiar-Estado $tg ([int64]$oV1.Data.orden_id) "ENTREGADA"
+        $null = Invoke-Api "DELETE" "$ProductosUrl/productos/$pidV" $null $token $null
+      }
+      $cierreG = Invoke-Api "POST" "$TurnosUrl/turnos/$([int64]$abG.Data.turno.id)/cerrar" @{ conteo = @{}; incluye_base = $false; deja_en_caja = 0; datafono_total = 0 } $token $null
+      Check "el ADMIN cierra el turno de prueba de gastos -> 200" ($cierreG.Status -eq 200) ("estado " + $cierreG.Status + " " + $cierreG.Text)
+    }
+  }
+  if ($gId -gt 0) {
+    Check "eliminar el cajero de prueba de gastos -> 200" ((Invoke-Api "DELETE" "$UsuariosUrl/usuarios/$gId" $null $token $null).Status -eq 200)
+  }
+}
+
 Titulo "14. Coherencia de TODOS los datos (ordenes vs facturas)"
 $ordenes = @((Invoke-Api "GET" "$OrdenesUrl/ordenes" $null $token $null).Data)
 $facturas = @((Invoke-Api "GET" "$FacturacionUrl/facturas" $null $token $null).Data)
@@ -1520,6 +1694,12 @@ if ($idsO) { $sql += "DELETE FROM ordenes.detalle_orden WHERE orden_id IN ($idsO
 if ($idsO) { $sql += "DELETE FROM ordenes.ordenes WHERE id IN ($idsO);" }
 if ($idsT) { $sql += "DELETE FROM turnos.turnos WHERE id IN ($idsT);" }
 $sql += "DELETE FROM usuarios.intentos_login WHERE correo LIKE '%.sesion.prueba@perrones.local';"
+if ($script:gastosProbados) {
+  # Gastos fijos y categorias de prueba (nombre "ZZ Prueba ..."); los gastos de los turnos se van con su turno
+  $sql += "DELETE FROM turnos.gastos_fijos WHERE nombre LIKE 'ZZ Prueba%';"
+  $sql += "DELETE FROM turnos.gastos WHERE categoria_id IN (SELECT id FROM turnos.categorias_gasto WHERE nombre LIKE 'ZZ Prueba%');"
+  $sql += "DELETE FROM turnos.categorias_gasto WHERE nombre LIKE 'ZZ Prueba%';"
+}
 if ($script:inventarioProbado) {
   # Insumos de prueba del inventario (nombre "ZZ Prueba ...") con todo lo que cuelga de ellos
   $sql += "DELETE FROM inventario.consumos WHERE referencia IN (SELECT referencia FROM inventario.movimientos WHERE referencia IS NOT NULL AND insumo_id IN (SELECT id FROM inventario.insumos WHERE nombre LIKE 'ZZ Prueba%'));"

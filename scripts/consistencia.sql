@@ -5,8 +5,9 @@
 --   docker cp scripts\consistencia.sql perrones_db:/tmp/consistencia.sql
 --   docker exec perrones_db sh -c "mysql -uroot -t < /tmp/consistencia.sql"
 --
--- Lo ideal es que las consultas 1 a 17, 23 a 27, 30 a 33, 35, 36 y 38 a 41 devuelvan 0 filas (las marcadas "informativo" solo muestran datos).
+-- Lo ideal es que las consultas 1 a 17, 23 a 27, 30 a 33, 35, 36, 38 a 41 y 43 a 45 devuelvan 0 filas (las marcadas "informativo" solo muestran datos).
 -- Las revisiones 38 a 42 son del inventario y necesitan la migracion 014 (si no la aplicaste, dan error: es lo esperado).
+-- Las revisiones 43 a 46 son de los gastos fijos y las categorias y necesitan la migracion 015.
 SET NAMES utf8mb4;
 
 SELECT '1. Ordenes PAGADA sin factura (el caso [CRITICO] de los logs)' AS revision;
@@ -324,3 +325,25 @@ FROM inventario.insumos
 WHERE activo = 1 AND (stock <= 0 OR (minimo > 0 AND stock <= minimo))
 ORDER BY stock;
 
+
+SELECT '43. Gastos fijos que terminan antes de empezar (migracion 015)' AS revision;
+SELECT id, nombre, desde, hasta
+FROM turnos.gastos_fijos
+WHERE hasta IS NOT NULL AND hasta < desde;
+
+SELECT '44. Gastos fijos con el mismo nombre y fechas que se cruzan (se contarian dos veces)' AS revision;
+SELECT a.id AS id_a, b.id AS id_b, a.nombre, a.desde AS desde_a, a.hasta AS hasta_a, b.desde AS desde_b, b.hasta AS hasta_b
+FROM turnos.gastos_fijos a
+JOIN turnos.gastos_fijos b ON b.nombre = a.nombre AND b.id > a.id
+WHERE a.desde <= COALESCE(b.hasta, '9999-12-31') AND b.desde <= COALESCE(a.hasta, '9999-12-31');
+
+SELECT '45. Gastos del turno con una categoria que no existe' AS revision;
+SELECT g.id, g.turno_id, g.categoria_id
+FROM turnos.gastos g
+LEFT JOIN turnos.categorias_gasto c ON c.id = g.categoria_id
+WHERE g.categoria_id IS NOT NULL AND c.id IS NULL;
+
+SELECT '46. (informativo) Gastos del turno sin categoria (los anteriores a la migracion 015 y los que se anotaron sin elegir)' AS revision;
+SELECT COUNT(*) AS cantidad, COALESCE(SUM(valor), 0) AS total
+FROM turnos.gastos
+WHERE categoria_id IS NULL;

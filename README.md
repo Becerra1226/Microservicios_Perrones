@@ -180,7 +180,7 @@ Las **cancelaciones no están en el cierre** (no cambian la caja y lo llenarían
 
 **El cierre se puede ir adelantando.** Lo que el cajero lleva contado y escrito se guarda solo **en el servidor, ligado al turno**: puede salir del cierre, seguir atendiendo y volver más tarde (incluso desde otro equipo) sin empezar de nuevo; en *Mi turno y ventas* aparece "Tienes un cierre empezado". Mientras el formulario está abierto, el cuadre se actualiza cada 15 segundos: si entra una venta nueva cambian los totales esperados pero lo escrito se conserva. El avance se borra al cerrar el turno ("Empezar de nuevo" también lo descarta).
 
-**Gastos del turno.** Cuando sale un imprevisto y toca sacar dinero de la caja, se anota en **Menú → Gastos del turno** en el momento (motivo, valor y método de pago). Al cerrar ya están listos en el paso 1. Solo los gastos en **efectivo** bajan el efectivo esperado; los de tarjeta o transferencia quedan anotados.
+**Gastos del turno.** Cuando sale un imprevisto y toca sacar dinero de la caja, se anota en **Menú → Gastos del turno** en el momento (motivo, valor y método de pago). Al cerrar ya están listos en el paso 1. Solo los gastos en **efectivo** bajan el efectivo esperado; los de tarjeta o transferencia quedan anotados. Cada gasto lleva además una **categoría** (proveedores, transporte, mantenimiento...) que se elige de una lista: viene propuesta "Otros", así casi nunca queda un gasto sin clasificar, y las estadísticas del administrador se agrupan por ella.
 
 Al terminar aparece el resumen del cierre, resaltando cuánto queda en la caja para el siguiente turno. Una diferencia en cualquier cuadre **no bloquea** el cierre: queda registrada para quien revise.
 
@@ -196,7 +196,8 @@ En **Menú → Administración**:
 * **Usuarios:** crear cajeros y administradores, editar y borrar.
 * **Mesas:** cambiar la cantidad de mesas (de 1 a 99). No deja quitar una mesa que tenga un pedido abierto.
 * **Turnos:** historial por fechas y estado, con la diferencia total, la marca de "base distinta" en las aperturas y lo que dejó cada turno en caja. Al abrir un turno se ve su cuadre y su resumen de ventas con filtro. También puede **cerrar el turno de otro cajero** (por ejemplo, si se fue sin cerrarlo).
-* **Ventas:** resumen por rango de fechas (hoy, ayer, últimos 7 días, este mes o fechas a elección), con el mismo filtro por método de pago.
+* **Ventas:** resumen por rango de fechas (hoy, ayer, últimos 7 días, este mes, mes pasado o fechas a elección), con el mismo filtro por método de pago. La pestaña **Más vendidos** muestra el ranking de productos del mismo rango: por unidades vendidas (con su porcentaje), por dinero y por **ganancia** (venta menos el costo de la receta, solo para los productos que ya tienen receta en el inventario; si el inventario no responde esa vista simplemente no aparece). Dentro de "Los que casi no se venden" salen también los productos que no se vendieron ni una vez, para decidir si se quitan del menú. Solo cuenta lo ya cobrado (no lo anulado ni lo cancelado) y toma como fecha el día en que se tomó el pedido.
+* **Gastos:** tres pestañas. **Estadísticas** del rango elegido: total de gastos comparado con el periodo anterior del mismo largo, cuánto fue fijo y cuánto variable, gastos por categoría, gasto por día (por semana si el rango pasa de un mes), "ventas menos gastos" (aproximado: ventas sin propinas ni devoluciones menos gastos fijos y variables, sin el costo de los insumos) y, plegadas, la lista de gastos anotados en los turnos y los gastos fijos que cuentan en el periodo. **Gastos fijos**: arriendo, nómina, servicios... se crean una vez (nombre, valor, cada mes o cada semana, categoría y desde cuándo) y los reportes los reparten **por días** (un mes completo suma exactamente su valor, y un periodo corto cuenta solo la parte que le toca); no tocan la caja de ningún turno. "Cambiar valor" rige desde una fecha **sin reescribir el pasado** (el gasto anterior termina el día anterior y nace otro con el valor nuevo), "Terminar" lo deja de contar después de un día y "Borrar" (dentro de Editar) es solo para los creados por error. **Categorías**: la lista con que los cajeros clasifican los gastos del turno; no se borran, se desactivan (los gastos viejos conservan la suya), y crear una que estaba desactivada la reactiva.
 
 El menú también tiene **Cerrar sesión** en la parte de abajo.
 
@@ -259,6 +260,8 @@ Todas las rutas (menos el inicio de sesión) exigen un token válido. Hay tres r
 | Ver facturas de otros cajeros | No | Sí |
 | Crear, editar o borrar productos | No | Sí |
 | Gestionar usuarios y desbloquear cuentas bloqueadas | No | Sí |
+| Ver estadísticas de gastos, crear gastos fijos, administrar categorías y ver los productos más vendidos | No | Sí |
+| Elegir la categoría al anotar un gasto del turno | Sí | Sí |
 | Cambiar la cantidad de mesas | No | Sí |
 | Resumen de ventas general por fechas | No | Sí |
 | Historial de turnos de todos y cerrar el turno de otro | No | Sí |
@@ -372,6 +375,7 @@ Categorías válidas: `Perros`, `Perras`, `Desgranados/Salchipapa`, `Bebidas`, `
 | Método y ruta | Quién | Descripción |
 |---|---|---|
 | `GET /turno-abierto` | Con sesión | `{abierto}`: si hay algún turno de caja abierto (se lo pregunta a turnos). Lo usa el tablero del mesero. |
+| `GET /reportes/productos?desde=&hasta=` | ADMIN | Productos vendidos por rango (AAAA-MM-DD, máximo 366 días; sin fechas = hoy): `{desde, hasta, ordenes, unidades, total, productos: [{producto_id, nombre, cantidad, total}]}`. Solo pedidos cobrados y no cancelados ni anulados; cuenta por el día en que se tomó el pedido. |
 | `GET /mesas` | Con sesión | Tablero: cada mesa con su orden abierta (si tiene). `?todas=1` incluye las desactivadas. |
 | `GET /mesas/:numero` | Con sesión | Una mesa. |
 | `PUT /mesas/cantidad` | ADMIN | Body `{cantidad}` (1 a 99). 409 si una mesa que se quita tiene pedido abierto. |
@@ -439,7 +443,7 @@ El servicio es de ADMIN y CAJERO (el MESERO recibe 403). Las cantidades aceptan 
 | `GET /turnos/pedidos-abiertos` | Con sesión | `{total, pedidos}`: los pedidos abiertos que impiden cerrar. |
 | `POST /turnos/abrir` | Con sesión | Body `{base_efectivo y/o conteo, nota?}`. 409 si ya tienes un turno abierto; 400 `NOTA_REQUERIDA` si la base no coincide y no hay nota. |
 | `POST /turnos/cerrar` | Con sesión | Body `{conteo, incluye_base, deja_en_caja, datafono_total, notas?}`. `deja_en_caja` y `datafono_total` son obligatorios. 409 `PEDIDOS_ABIERTOS` si hay pedidos abiertos. |
-| `GET/POST /turnos/actual/gastos` | Con sesión | Ver o anotar un gasto del turno (`{motivo, valor, metodo_pago?}`, efectivo por defecto). Devuelve `{cantidad, total, por_metodo, lista}`. |
+| `GET/POST /turnos/actual/gastos` | Con sesión | Ver o anotar un gasto del turno (`{motivo, valor, metodo_pago?, categoria_id?}`, efectivo por defecto; la categoría es opcional, pero si viene debe existir y estar activa). Devuelve `{cantidad, total, por_metodo, lista}` y cada gasto trae su `categoria`. |
 | `DELETE /turnos/actual/gastos/:id` | Con sesión | Quitar un gasto. |
 | `GET/PUT/DELETE /turnos/actual/borrador` | Con sesión | Ver, guardar (`{datos}`) o descartar el avance del cierre. |
 | `GET /turnos/actual/cancelaciones` | Con sesión | Pedidos y productos que cancelé en mi turno, con su motivo. |
@@ -448,6 +452,12 @@ El servicio es de ADMIN y CAJERO (el MESERO recibe 403). Las cantidades aceptan 
 | `GET /turnos/mios` | Con sesión | Mis últimos turnos. |
 | `GET /turnos/:id`, `GET /turnos/:id/comprobantes`, `/gastos`, `/cancelaciones` | Dueño o ADMIN | Un turno, sus comprobantes, sus gastos y sus cancelaciones. |
 | `GET /turnos?desde=&hasta=&estado=` | ADMIN | Historial. |
+| `GET /gastos/categorias[?todas=1]` | Con sesión (caja) | Categorías de gasto activas; el ADMIN con `todas=1` ve también las desactivadas. |
+| `POST /gastos/categorias`, `PATCH /gastos/categorias/:id` | ADMIN | Crear (`{nombre}`; si existía desactivada, la reactiva) y renombrar o activar/desactivar (`{nombre?, activa?}`). Nunca se borran. |
+| `GET/POST /gastos/fijos`, `PATCH /gastos/fijos/:id`, `DELETE /gastos/fijos/:id` | ADMIN | Gastos fijos (`{nombre, valor, periodicidad: MENSUAL\|SEMANAL, categoria_id?, desde?}`); PATCH cambia nombre y categoría. |
+| `POST /gastos/fijos/:id/valor` | ADMIN | `{valor, desde?}`: el valor nuevo rige desde esa fecha y lo anterior queda como estaba (termina el día anterior y nace un registro nuevo). |
+| `POST /gastos/fijos/:id/terminar` | ADMIN | `{hasta?}`: último día en que el gasto se cuenta (hoy por defecto). |
+| `GET /gastos/resumen?desde=&hasta=` | ADMIN | Estadísticas del rango (máximo 366 días; sin fechas = hoy): total, variables y fijos, `por_categoria`, `por_dia`, `fijos_detalle`, el periodo `anterior` para comparar y la lista de gastos de los turnos (hasta 200). Los fijos se reparten por días: mensual entre los días del mes, semanal entre los 7 días (lunes a domingo), redondeando con la cuenta acumulada para que un mes o una semana completos sumen exactamente su valor. |
 | `POST /turnos/:id/cerrar` | ADMIN | Cerrar el turno de otro cajero (mismo body que cerrar). |
 
 `conteo` es un objeto `{ "50000": 2, "2000": 3, ... }` con la cantidad de cada billete o moneda. Denominaciones válidas (pesos): 100000, 50000, 20000, 10000, 5000, 2000, 1000, 500, 200, 100 y 50.
@@ -476,6 +486,7 @@ Si ya tienes datos, aplica solo las migraciones que falten, en orden, de `databa
 | 012 | Rol MESERO (`usuarios.rol`) y quién tomó cada pedido y cada tanda (`ordenes.tomado_por`, `ordenes.tomado_por_nombre`, `detalle_orden.tomado_por_nombre`). Se puede repetir sin problema. **Aplícala antes de reconstruir** `usuarios` y `ordenes`: las consultas ya leen esas columnas. Los pedidos anteriores quedan sin nombre (la comanda usa entonces el que guardó el navegador, si lo hay). |
 | 013 | Notas del pedido en el servidor: `detalle_orden.sin` (lo que el cliente no quiere en cada producto). Se puede repetir sin problema. **Aplícala antes de reconstruir** `ordenes`. |
 | 014 | Servicio de inventario: base nueva `inventario` (insumos, recetas, movimientos, producciones y consumos). Se puede repetir sin problema; no toca ninguna otra base. **Aplícala antes de levantar** `inventario` (con el volumen vacío se crea sola desde `6_inventario.sql`). |
+| 015 | Categorías de gasto (`turnos.categorias_gasto`, con siete de ejemplo), `gastos.categoria_id` (los gastos anteriores quedan "sin categoría") y gastos fijos (`turnos.gastos_fijos`). Se puede repetir sin problema; solo agrega. **Aplícala antes de reconstruir** `turnos` (con el volumen vacío ya viene en `5_turnos.sql`). |
 
 Cómo aplicar una migración en la base que está corriendo en Docker:
 
@@ -492,7 +503,7 @@ Si una migración ya estaba aplicada, mostrará un error "Duplicate column": es 
 
 En la carpeta `scripts/` (Windows PowerShell):
 
-* **`verificar_flujo.ps1`**: prueba de punta a punta contra el sistema real en Docker (seguridad, sesiones y bloqueo de login, órdenes, facturación, reintentos y peticiones simultáneas, mesas, panel de administración, turnos, inventario y coherencia de todos los datos). Pide la contraseña del admin y crea sus propios datos de prueba (incluido un producto temporal que luego borra). Con `-Limpiar` borra al final los datos de prueba que creó. **Nunca toca los productos reales.** Para probar las rutas internas de ordenes (y el candado del total) necesita la `INTERNAL_KEY`: la lee del `.env` de la carpeta del proyecto o se la das con `-ClaveInterna`; sin ella omite esa prueba y avisa. Si hay pedidos abiertos que no son de la prueba, se detiene y avisa (con ellos abiertos no se podría cerrar ningún turno de prueba); con **`-ResolverPedidosAbiertos`** los deja en orden (entrega los pagados y cancela los no pagados con un motivo de prueba), así que úsalo solo si son de pruebas.
+* **`verificar_flujo.ps1`**: prueba de punta a punta contra el sistema real en Docker (seguridad, sesiones y bloqueo de login, órdenes, facturación, reintentos y peticiones simultáneas, mesas, panel de administración, turnos, inventario, gastos y productos más vendidos y coherencia de todos los datos). Pide la contraseña del admin y crea sus propios datos de prueba (incluido un producto temporal que luego borra). Con `-Limpiar` borra al final los datos de prueba que creó. **Nunca toca los productos reales.** Para probar las rutas internas de ordenes (y el candado del total) necesita la `INTERNAL_KEY`: la lee del `.env` de la carpeta del proyecto o se la das con `-ClaveInterna`; sin ella omite esa prueba y avisa. Si hay pedidos abiertos que no son de la prueba, se detiene y avisa (con ellos abiertos no se podría cerrar ningún turno de prueba); con **`-ResolverPedidosAbiertos`** los deja en orden (entrega los pagados y cancela los no pagados con un motivo de prueba), así que úsalo solo si son de pruebas.
 
   ```powershell
   powershell -ExecutionPolicy Bypass -File .\scripts\verificar_flujo.ps1 -Limpiar
@@ -579,6 +590,8 @@ Notas para quien programe:
 * Si un cobro cae justo entre la lectura del resumen y el cierre del turno, esa factura queda con el turno pero fuera de la foto del cierre (la revisión 13 de `consistencia.sql` lo detecta).
 * Deshacer el pago de una cuenta ya cerrada falla si otra orden ya ocupó la mesa.
 * Los comprobantes de transferencia guardan solo el valor, no la foto.
+* Las estadísticas de gastos cuentan el gasto variable por el día en que se anotó y reparten cada gasto fijo por días; "ventas menos gastos" no incluye el costo de los insumos ni lo que se pague fuera del sistema. El ranking de productos toma la fecha en que se tomó el pedido (no la del cobro), y la ganancia por producto usa el costo actual de la receta, no el que tenía el día de la venta.
+* Un gasto fijo no cambia de valor hacia atrás: para corregir uno que se creó mal desde el principio se edita o se borra y se crea de nuevo (el cambio de valor normal, con fecha, conserva el historial).
 * Pendiente de decidir: el resto de la matriz de permisos del cajero.
 * Ideas a futuro: retiros e ingresos de efectivo durante el turno, firma o sello en el ticket de cierre, nota crédito electrónica, subir imágenes de productos (hoy solo enlace), editar el nombre de cada mesa y factura electrónica ante la DIAN.
 

@@ -17,6 +17,8 @@
   La seccion de sesiones y bloqueo de login crea un CAJERO de prueba, lo bloquea a proposito con claves malas,
   lo desbloquea, prueba renovar/cerrar sesion y lo borra (si tienes el aviso por correo configurado, llega
   UN correo de bloqueo de esa cuenta de prueba).
+  La seccion del rol MESERO crea un mesero de prueba, comprueba que no puede cobrar ni entrar a caja, toma un
+  pedido en una mesa libre (con dos tandas, una de otra persona) y lo cancela para dejar la mesa libre.
 
   La seccion de mesas usa UNA mesa libre del tablero (si no hay ninguna libre se omite).
   La seccion del panel de administracion crea y borra al final un producto y un usuario
@@ -636,6 +638,71 @@ if ($seId -gt 0) {
   }
   # por si la prueba se corto a medias: se asegura que no quede el usuario
   $null = Invoke-Api "DELETE" "$UsuariosUrl/usuarios/$seId" $null $token $null
+}
+
+# --- rol MESERO (un mesero de prueba): solo toma pedidos de mesa ---
+$correoMe = "mesero.prueba.panel@perrones.local"
+$passMe = "Mesero123!"
+$meId = 0
+$um = Invoke-Api "POST" "$UsuariosUrl/usuarios" @{ nombre = "PruebaMesero"; apellido = "Panel"; correo = $correoMe; telefono = "3000000004"; password = $passMe; rol = "MESERO" } $token $null
+if ($um.Status -eq 201) {
+  $meId = [int]$um.Data.insertId
+} else {
+  $previoMe = @((Invoke-Api "GET" "$UsuariosUrl/usuarios" $null $token $null).Data) | Where-Object { $_.correo -eq $correoMe } | Select-Object -First 1
+  if ($previoMe) { $meId = [int]$previoMe.id }
+}
+Check "crear un usuario MESERO (ADMIN) -> 201" ($um.Status -eq 201) ("estado " + $um.Status + " " + $um.Text)
+Check "un rol que no existe al crear usuario -> 400" ((Invoke-Api "POST" "$UsuariosUrl/usuarios" @{ nombre = "Prueba"; apellido = "Panel"; correo = "rol.malo.panel@perrones.local"; telefono = "3000000005"; password = "Mesero123!"; rol = "COCINERO" } $token $null).Status -eq 400)
+$lm = Invoke-Api "POST" "$UsuariosUrl/usuarios/login" @{ correo = $correoMe; password = $passMe } $null $null
+Check "el mesero inicia sesion con rol MESERO" (($lm.Status -eq 200) -and ($lm.Data.rol -eq "MESERO")) ("estado " + $lm.Status + " " + $lm.Text)
+if (($lm.Status -eq 200) -and $lm.Data.token) {
+  $tm = $lm.Data.token
+  Check "mesero: ver productos -> 200" ((Invoke-Api "GET" "$ProductosUrl/productos" $null $tm $null).Status -eq 200)
+  Check "mesero: ver el tablero de mesas -> 200" ((Invoke-Api "GET" "$OrdenesUrl/mesas" $null $tm $null).Status -eq 200)
+  Check "mesero: crear producto -> 403" ((Invoke-Api "POST" "$ProductosUrl/productos" @{ nombre = "ZZ no"; precio = 0; categoria = "Extras" } $tm $null).Status -eq 403)
+  Check "mesero: ver usuarios -> 403" ((Invoke-Api "GET" "$UsuariosUrl/usuarios" $null $tm $null).Status -eq 403)
+  # Nada de caja: ni cobrar, ni facturas, ni turnos, ni solicitudes (el permiso se revisa antes que los datos)
+  Check "mesero: cobrar -> 403" ((Invoke-Api "POST" "$FacturacionUrl/facturas" @{ orden_id = 99999999; propina = 0; pagos = @() } $tm ([guid]::NewGuid().ToString())).Status -eq 403)
+  Check "mesero: ver facturas -> 403" ((Invoke-Api "GET" "$FacturacionUrl/facturas" $null $tm $null).Status -eq 403)
+  Check "mesero: ver su turno -> 403" ((Invoke-Api "GET" "$TurnosUrl/turnos/actual" $null $tm $null).Status -eq 403)
+  Check "mesero: abrir un turno -> 403" ((Invoke-Api "POST" "$TurnosUrl/turnos/abrir" @{ base_efectivo = 0 } $tm $null).Status -eq 403)
+  Check "mesero: ver las solicitudes de devolucion -> 403" ((Invoke-Api "GET" "$FacturacionUrl/solicitudes" $null $tm $null).Status -eq 403)
+  Check "mesero: lista de pedidos de caja -> 403" ((Invoke-Api "GET" "$OrdenesUrl/ordenes" $null $tm $null).Status -eq 403)
+  Check "mesero: pedidos abiertos (cierre de turno) -> 403" ((Invoke-Api "GET" "$OrdenesUrl/ordenes/abiertas" $null $tm $null).Status -eq 403)
+  Check "mesero: pedido sin mesa (venta de mostrador) -> 403" ((Invoke-Api "POST" "$OrdenesUrl/ordenes" @{ productos = @(@{ producto_id = $pid_; cantidad = 1 }) } $tm $null).Status -eq 403)
+
+  $mesasMe = @((Invoke-Api "GET" "$OrdenesUrl/mesas" $null $tm $null).Data)
+  $libreMe = $mesasMe | Where-Object { -not $_.ocupada } | Select-Object -First 1
+  if ($libreMe) {
+    $N = [int]$libreMe.numero
+    Check "mesero: pedido de mesa pagando primero -> 403" ((Nueva-OrdenMesa $tm $pid_ 1 $N $false).Status -eq 403)
+    $om = Nueva-OrdenMesa $tm $pid_ 1 $N $true
+    Check "mesero: toma un pedido de mesa a cuenta abierta -> 201" ($om.Status -eq 201) ("estado " + $om.Status + " " + $om.Text)
+    if ($om.Status -eq 201) {
+      $mm = Obtener-Mesa $tm $N
+      Check "la orden guarda quien la tomo" ($mm.Data.orden.tomado_por_nombre -eq "PruebaMesero") ($mm.Text)
+      Check "la linea guarda quien tomo la tanda" (@($mm.Data.orden.detalle)[0].tomado_por_nombre -eq "PruebaMesero") ($mm.Text)
+      $tn = Agregar-Productos $tm ([int64]$om.Data.orden_id) $pid_ 1
+      Check "mesero: agrega una tanda a la mesa -> 201" ($tn.Status -eq 201) ("estado " + $tn.Status + " " + $tn.Text)
+      # otro usuario (el admin) agrega otra tanda: queda con SU nombre
+      $ta2 = Agregar-Productos $token ([int64]$om.Data.orden_id) $pid_ 1
+      $mm2 = Obtener-Mesa $token $N
+      $nombresTandas = @($mm2.Data.orden.detalle | ForEach-Object { [string]$_.tomado_por_nombre })
+      Check "cada tanda queda con el nombre de quien la agrego (3 tandas: mesero, mesero, quien la agrego)" ((@($mm2.Data.orden.detalle).Count -eq 3) -and ($nombresTandas[0] -eq "PruebaMesero") -and ($nombresTandas[1] -eq "PruebaMesero") -and ($nombresTandas[2] -ne "PruebaMesero")) ($mm2.Text)
+      Check "mesero: marcar lista -> 200" ((Cambiar-Estado $tm ([int64]$om.Data.orden_id) "LISTA").Status -eq 200)
+      Check "mesero: marcar entregada una cuenta abierta -> 200" ((Cambiar-Estado $tm ([int64]$om.Data.orden_id) "ENTREGADA").Status -eq 200)
+      # Para dejar la mesa libre: cancelar producto por producto (la orden tiene varias tandas)
+      foreach ($linea in @($mm2.Data.orden.detalle)) {
+        $null = Invoke-Api "POST" "$OrdenesUrl/ordenes/$([int64]$om.Data.orden_id)/cancelar-producto" @{ detalle_id = [int64]$linea.id; motivo = "Prueba automatica (verificar_flujo)" } $tm $null
+      }
+      Check "mesero: cancelar productos sin pagar (con motivo) deja la mesa libre" ((Obtener-Mesa $tm $N).Data.ocupada -eq $false)
+    }
+  } else {
+    Write-Host "  (no hay una mesa libre: se omite la parte de tomar pedidos del mesero)" -ForegroundColor Yellow
+  }
+}
+if ($meId -gt 0) {
+  Check "eliminar al mesero de prueba -> 200" ((Invoke-Api "DELETE" "$UsuariosUrl/usuarios/$meId" $null $token $null).Status -eq 200)
 }
 
 # --- cantidad de mesas ---

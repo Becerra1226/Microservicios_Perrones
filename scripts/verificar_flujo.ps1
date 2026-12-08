@@ -669,6 +669,9 @@ if (($lm.Status -eq 200) -and $lm.Data.token) {
   Check "mesero: ver las solicitudes de devolucion -> 403" ((Invoke-Api "GET" "$FacturacionUrl/solicitudes" $null $tm $null).Status -eq 403)
   Check "mesero: lista de pedidos de caja -> 403" ((Invoke-Api "GET" "$OrdenesUrl/ordenes" $null $tm $null).Status -eq 403)
   Check "mesero: pedidos abiertos (cierre de turno) -> 403" ((Invoke-Api "GET" "$OrdenesUrl/ordenes/abiertas" $null $tm $null).Status -eq 403)
+  # El mesero solo toma pedidos si hay un turno de caja abierto (esta prueba abre uno para el ADMIN al empezar)
+  $ta = Invoke-Api "GET" "$OrdenesUrl/turno-abierto" $null $tm $null
+  Check "mesero: con el turno del ADMIN abierto, /turno-abierto dice true" (($ta.Status -eq 200) -and ($ta.Data.abierto -eq $true)) ("estado " + $ta.Status + " " + $ta.Text)
   Check "mesero: pedido sin mesa (venta de mostrador) -> 403" ((Invoke-Api "POST" "$OrdenesUrl/ordenes" @{ productos = @(@{ producto_id = $pid_; cantidad = 1 }) } $tm $null).Status -eq 403)
 
   $mesasMe = @((Invoke-Api "GET" "$OrdenesUrl/mesas" $null $tm $null).Data)
@@ -676,11 +679,17 @@ if (($lm.Status -eq 200) -and $lm.Data.token) {
   if ($libreMe) {
     $N = [int]$libreMe.numero
     Check "mesero: pedido de mesa pagando primero -> 403" ((Nueva-OrdenMesa $tm $pid_ 1 $N $false).Status -eq 403)
-    $om = Nueva-OrdenMesa $tm $pid_ 1 $N $true
-    Check "mesero: toma un pedido de mesa a cuenta abierta -> 201" ($om.Status -eq 201) ("estado " + $om.Status + " " + $om.Text)
+    # El pedido lleva una nota ("sin cebolla"): la guarda el servidor para que la cajera la vea
+    $om = Invoke-Api "POST" "$OrdenesUrl/ordenes" @{ productos = @(@{ producto_id = $pid_; cantidad = 1; sin = @("Cebolla", "Salsa") }); mesa = $N; paga_al_final = $true } $tm $null
+    if ($om.Status -eq 201) { $script:ordenesCreadas += [int64]$om.Data.orden_id }
+    Check "mesero: toma un pedido de mesa a cuenta abierta (con notas) -> 201" ($om.Status -eq 201) ("estado " + $om.Status + " " + $om.Text)
+    Check "notas invalidas (una lista de 13) -> 400" ((Invoke-Api "POST" "$OrdenesUrl/ordenes" @{ productos = @(@{ producto_id = $pid_; cantidad = 1; sin = @(1..13 | ForEach-Object { "nota$_" }) }); mesa = $N; paga_al_final = $true } $tm $null).Status -eq 400)
     if ($om.Status -eq 201) {
       $mm = Obtener-Mesa $tm $N
       Check "la orden guarda quien la tomo" ($mm.Data.orden.tomado_por_nombre -eq "PruebaMesero") ($mm.Text)
+      $notasAd = Obtener-Mesa $token $N
+      $sinGuardado = @(@($notasAd.Data.orden.detalle)[0].sin)
+      Check "el ADMIN o la cajera ve las notas que puso el mesero" (($sinGuardado -contains "Cebolla") -and ($sinGuardado -contains "Salsa")) ($notasAd.Text)
       Check "la linea guarda quien tomo la tanda" (@($mm.Data.orden.detalle)[0].tomado_por_nombre -eq "PruebaMesero") ($mm.Text)
       $tn = Agregar-Productos $tm ([int64]$om.Data.orden_id) $pid_ 1
       Check "mesero: agrega una tanda a la mesa -> 201" ($tn.Status -eq 201) ("estado " + $tn.Status + " " + $tn.Text)

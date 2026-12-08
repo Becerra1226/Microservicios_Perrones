@@ -71,7 +71,7 @@ Requisitos: **Docker** y **Docker Compose**.
    node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
    ```
 
-   El `.env` está ignorado por git. `JWT_EXPIRES_IN` (por defecto `12h`) es el **tope de una sesión**: cada token dura solo 15 minutos (`TOKEN_DURACION`) y se renueva solo mientras la app está abierta, pero a las 12 horas hay que volver a iniciar sesión ([ver sesión y bloqueo de login](#sesión-y-bloqueo-de-login)). **`INTERNAL_KEY`** es una clave que solo conocen `facturacion` y `ordenes` (ver [más abajo](#seguridad-entre-servicios)); sin ella `docker compose` no arranca. Si ya tenías un `.env`, agrégale la línea `INTERNAL_KEY=...` antes de reconstruir.
+   El `.env` está ignorado por git. `JWT_EXPIRES_IN` (por defecto `12h`) es el **tope de una sesión**: cada token dura solo 15 minutos (`TOKEN_DURACION`) y se renueva solo mientras la app está abierta, pero a las 12 horas hay que volver a iniciar sesión ([ver sesión y bloqueo de login](#sesión-y-bloqueo-de-login)). **`INTERNAL_KEY`** es una clave que solo conocen `facturacion`, `ordenes` y `turnos` (ver [más abajo](#seguridad-entre-servicios)); sin ella `docker compose` no arranca. Si ya tenías un `.env`, agrégale la línea `INTERNAL_KEY=...` antes de reconstruir.
 
 2. (Opcional) **Aviso por correo cuando se bloquea una cuenta.** Sin esto el bloqueo funciona igual, pero nadie recibe el aviso (queda en el log de `usuarios`). Para activarlo:
 
@@ -131,7 +131,7 @@ La pantalla principal es un tablero de mesas con su estado (libre, en preparaci�
 * **Pedido que paga primero** (con ficha): no se entrega sin haber pagado.
 * Una mesa puede crecer por **tandas**: a la misma cuenta se le agregan productos (tanda 2, 3...). Si ya estaba lista o entregada, vuelve a "pendiente" para que cocina vea lo nuevo.
 * Los productos agotados no aparecen en la toma de pedido.
-* Las notas tipo "sin ingredientes" se guardan solo en el navegador de quien las escribe (no viajan al servidor).
+* Las notas tipo "sin cebolla" se guardan en el servidor, en cada línea del pedido: la cajera las ve (y la comanda las trae al reimprimir) aunque el pedido lo haya tomado un mesero desde otro equipo. Los pedidos anteriores a esta mejora siguen usando las notas que quedaron en el navegador de quien las escribió.
 
 **Comanda para la cocina (ticket impreso)**
 
@@ -246,7 +246,7 @@ Todas las rutas (menos el inicio de sesión) exigen un token válido. Hay tres r
 | Resumen de ventas general por fechas | No | Sí |
 | Historial de turnos de todos y cerrar el turno de otro | No | Sí |
 
-**El mesero** (rol `MESERO`, se crea en Administración → Usuarios) es para quien solo atiende las mesas. Puede ver el tablero, **tomar pedidos de mesa a cuenta abierta**, agregar tandas, marcar lista o entregada, y cancelar productos o pedidos que **aún no se han pagado** (con motivo). **No** cobra, no abre turno ni ve ventas, facturas, solicitudes o cancelaciones de caja, y no hace ventas sin mesa ni pedidos que se pagan primero (eso lo hace el cajero). Su pantalla solo muestra Mesas y el menú trae solo "Cerrar sesión". Todo esto se aplica en el servidor: `facturacion` y `turnos` rechazan con 403 a cualquier rol que no sea ADMIN o CAJERO. Cualquier mesero puede agregar productos a cualquier mesa (así se cubren entre ellos); cada pedido y cada tanda guardan el nombre de quien la tomó.
+**El mesero** (rol `MESERO`, se crea en Administración → Usuarios) es para quien solo atiende las mesas. Puede ver el tablero, **tomar pedidos de mesa a cuenta abierta**, agregar tandas, marcar lista o entregada, y cancelar productos o pedidos que **aún no se han pagado** (con motivo). **No** cobra, no abre turno ni ve ventas, facturas, solicitudes o cancelaciones de caja, y no hace ventas sin mesa ni pedidos que se pagan primero (eso lo hace el cajero). Su pantalla solo muestra Mesas y el menú trae solo "Cerrar sesión". Todo esto se aplica en el servidor: `facturacion` y `turnos` rechazan con 403 a cualquier rol que no sea ADMIN o CAJERO. Cualquier mesero puede agregar productos a cualquier mesa (así se cubren entre ellos); cada pedido y cada tanda guardan el nombre de quien la tomó. **Solo puede tomar pedidos (o agregar tandas) mientras haya un turno de caja abierto** (de cualquier cajero o del administrador): si nadie tiene la caja abierta, el servidor responde 409 (`SIN_TURNO`) y el tablero muestra un aviso. Marcar lista, entregar y cancelar no dependen del turno. Si el servicio de turnos no responde, tampoco se toman pedidos (503): mejor eso que tomar pedidos que nadie puede cobrar.
 
 ### Seguridad entre servicios
 
@@ -353,12 +353,13 @@ Categorías válidas: `Perros`, `Perras`, `Desgranados/Salchipapa`, `Bebidas`, `
 
 | Método y ruta | Quién | Descripción |
 |---|---|---|
+| `GET /turno-abierto` | Con sesión | `{abierto}`: si hay algún turno de caja abierto (se lo pregunta a turnos). Lo usa el tablero del mesero. |
 | `GET /mesas` | Con sesión | Tablero: cada mesa con su orden abierta (si tiene). `?todas=1` incluye las desactivadas. |
 | `GET /mesas/:numero` | Con sesión | Una mesa. |
 | `PUT /mesas/cantidad` | ADMIN | Body `{cantidad}` (1 a 99). 409 si una mesa que se quita tiene pedido abierto. |
 | `GET /ordenes` | ADMIN / CAJERO | Lista. Filtros: `?estado=PENDIENTE,LISTA`, `?estado_pago=`, `?mesa=`. |
 | `GET /ordenes/:id` | Con sesión | Una orden con su detalle y tandas. |
-| `POST /ordenes` | Con sesión | Crear. Body `{productos:[{producto_id, cantidad}], mesa?, paga_al_final?}`. Guarda quién la tomó (`tomado_por`, `tomado_por_nombre`). Un MESERO solo puede crear pedidos de mesa con `paga_al_final: true` (si no, 403). |
+| `POST /ordenes` | Con sesión | Crear. Body `{productos:[{producto_id, cantidad}], mesa?, paga_al_final?}`. Cada producto puede llevar `sin: ["Cebolla", ...]` (hasta 12 notas de 40 caracteres). Guarda quién la tomó (`tomado_por`, `tomado_por_nombre`). Un MESERO solo puede crear pedidos de mesa con `paga_al_final: true` (si no, 403). |
 | `POST /ordenes/:id/productos` | Con sesión | Agregar una tanda a una orden abierta. |
 | `PATCH /ordenes/:id/estado` | Con sesión | Cambiar el estado (`{estado}`). Para `CANCELADA` el body lleva **`motivo`** obligatorio (5 a 255). |
 | `POST /ordenes/:id/cancelar-producto` | Con sesión | Cancelar un producto de un pedido sin pagar, aunque esté entregado. Body `{detalle_id, cantidad?, motivo}` (sin cantidad = todas). Si no queda nada, el pedido queda cancelado. 409 si el pedido está pagado. |
@@ -393,6 +394,7 @@ Los reportes devuelven: `facturas`, `subtotal`, `propinas`, `total`, `por_metodo
 
 | Método y ruta | Quién | Descripción |
 |---|---|---|
+| `GET /turnos/hay-abierto` | Con sesión + clave interna | `{abierto, cantidad}`: hay algún turno abierto (de cualquiera). Lo usa ordenes para los meseros; funciona con el token de un mesero porque va antes de la barrera de rol. |
 | `GET /turnos/actual` | Con sesión | Mi turno abierto (o `null`). Lo usa facturación. |
 | `GET /turnos/actual/cuadre` | Con sesión | Ventas del turno + efectivo esperado (con y sin base, ya sin devoluciones ni gastos en efectivo) + comprobantes, gastos, devoluciones por entregar y avance guardado. |
 | `GET /turnos/apertura` | Con sesión | Cuánto debería haber al abrir (lo que dejó el último cierre). |
@@ -434,6 +436,7 @@ Si ya tienes datos, aplica solo las migraciones que falten, en orden, de `databa
 | 010 | Cambio de producto en una venta pagada: tablas `facturacion.cambios` y `ordenes.cambios_producto`. Se puede repetir sin problema. **Aplícala antes de reconstruir** `ordenes` y `facturacion`: `GET /ordenes/:id` ya lee esa tabla. |
 | 011 | Sesiones y bloqueo de login: tablas `usuarios.sesiones` e `usuarios.intentos_login`. Se puede repetir sin problema. **Aplícala antes de reconstruir** `usuarios`: sin esas tablas nadie puede iniciar sesión. |
 | 012 | Rol MESERO (`usuarios.rol`) y quién tomó cada pedido y cada tanda (`ordenes.tomado_por`, `ordenes.tomado_por_nombre`, `detalle_orden.tomado_por_nombre`). Se puede repetir sin problema. **Aplícala antes de reconstruir** `usuarios` y `ordenes`: las consultas ya leen esas columnas. Los pedidos anteriores quedan sin nombre (la comanda usa entonces el que guardó el navegador, si lo hay). |
+| 013 | Notas del pedido en el servidor: `detalle_orden.sin` (lo que el cliente no quiere en cada producto). Se puede repetir sin problema. **Aplícala antes de reconstruir** `ordenes`. |
 
 Cómo aplicar una migración en la base que está corriendo en Docker:
 
@@ -499,7 +502,7 @@ Correr un servicio sin Docker (necesitas MySQL con las bases ya creadas):
 
 ```bash
 cd turnos
-cp .env.example .env     # completa DB_*, JWT_SECRET (el mismo en todos), las URLs de los otros servicios y, en ordenes y facturacion, INTERNAL_KEY (la misma en las dos)
+cp .env.example .env     # completa DB_*, JWT_SECRET (el mismo en todos), las URLs de los otros servicios y, en ordenes, facturacion y turnos, INTERNAL_KEY (la misma en las tres)
 npm install
 npm run dev              # o: npm start
 ```
@@ -531,7 +534,7 @@ Notas para quien programe:
 * Los productos devueltos no vuelven a ningún inventario (no hay inventario todavía) y una devolución parcial no cambia el pedido de cocina (el cambio de producto sí lo corrige).
 * Una venta solo admite una solicitud pendiente a la vez, y mientras la tenga no se puede cambiar un producto.
 * Un cambio de producto que reabre un pedido ya entregado falla si otra orden ya ocupó la mesa (el mensaje lo explica).
-* La comanda se imprime desde el navegador del cajero: no hay una impresora de cocina conectada al servidor ni pantalla de cocina. El nombre de quien tomó el pedido ya lo guarda el servidor (la reimpresión desde cualquier equipo lo trae), pero las notas "sin ingredientes" siguen guardadas solo en el navegador que las escribió: si un mesero toma el pedido en su celular, la reimpresión desde la caja no las trae. La comanda de un cambio de producto no dice qué producto salió (solo trae el nuevo).
+* La comanda se imprime desde el navegador del cajero: no hay una impresora de cocina conectada al servidor ni pantalla de cocina. El nombre de quien tomó el pedido y las notas "sin ingredientes" ya las guarda el servidor (la reimpresión desde cualquier equipo las trae; solo los pedidos anteriores dependen del navegador). La comanda de un cambio de producto no dice qué producto salió (solo trae el nuevo).
 * Si el registro del cambio fallara en facturación justo después de corregirse la orden, no se revierte solo: queda el aviso `[CRITICO]` en el log y la revisión 36 de `consistencia.sql`.
 * La clave interna protege las rutas de `ordenes` que mueven dinero, pero quien tenga acceso al `.env` o a los contenedores la conoce: no sustituye proteger el servidor. Los puertos de los servicios (3001 a 3005) siguen publicados para que el navegador los use; en producción conviene dejar abierto solo el del frontend y poner el resto detrás de un proxy.
 * Si un cobro cae justo entre la lectura del resumen y el cierre del turno, esa factura queda con el turno pero fuera de la foto del cierre (la revisión 13 de `consistencia.sql` lo detecta).

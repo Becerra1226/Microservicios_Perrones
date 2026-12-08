@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { Fragment, useState, useEffect } from "react";
 import {
   BrowserRouter as Router,
   Routes,
@@ -21,20 +21,7 @@ import { ShieldCheck } from "lucide-react";
 import { obtenerToken } from "./API/http";
 import { renovarSesion, cerrarSesionEnServidor } from "./API/usuariosApi";
 import { debeRenovar, INTERVALO_REVISION_MS } from "./utils/sesion";
-
-// Lee el rol de la sesión. Si la sesión se guardó antes de que el login
-// devolviera el rol, lo sacamos del propio token (JWT) para no depender de eso.
-const rolDeSesion = (usuario) => {
-  if (usuario?.rol) return usuario.rol;
-  try {
-    const carga = usuario?.token?.split(".")[1];
-    if (!carga) return null;
-    const json = atob(carga.replace(/-/g, "+").replace(/_/g, "/"));
-    return JSON.parse(json).rol || null;
-  } catch {
-    return null;
-  }
-};
+import { rolDeSesion, etiquetaDeRol } from "./utils/rol";
 
 // Estilo de los enlaces del menú: resaltado el de la página actual
 const claseEnlace = ({ isActive }) =>
@@ -113,19 +100,22 @@ function App() {
   // El panel de administración solo lo ve el ADMIN (el servidor también lo exige)
   const rol = rolDeSesion(usuarioLogueado);
   const esAdmin = rol === "ADMIN";
+  // El mesero solo toma pedidos de mesa: sin caja, turnos, cobros ni entregas
+  const esMesero = rol === "MESERO";
+  const Turnos = esMesero ? Fragment : TurnoProvider;
 
   return (
-    <TurnoProvider>
+    <Turnos>
       <Router>
         <div className="min-h-screen bg-slate-50 text-slate-800 antialiased flex flex-col font-sans">
           <header className="border-b border-slate-200 bg-white px-8 py-4 flex justify-between items-center sticky top-0 z-10">
             <div className="flex items-center gap-4">
-              <MenuLateral usuario={usuarioLogueado} esAdmin={esAdmin} onLogout={manejarLogout} />
+              <MenuLateral usuario={usuarioLogueado} esAdmin={esAdmin} esMesero={esMesero} onLogout={manejarLogout} />
               <h1 className="text-xl font-bold tracking-tight text-slate-900 flex items-center gap-2">
                 <ShieldCheck className="w-6 h-6 text-slate-950" />
                 Perrones{" "}
                 <span className="text-sm font-normal text-slate-400">
-                  | {esAdmin ? "Administrador" : "Caja"}
+                  | {esAdmin || esMesero ? etiquetaDeRol(rol) : "Caja"}
                 </span>
               </h1>
             </div>
@@ -133,29 +123,30 @@ function App() {
               <NavLink to="/" end className={claseEnlace}>
                 Mesas
               </NavLink>
-              <NavLink to="/entregas" className={claseEnlace}>
-                Entregas
-              </NavLink>
+              {!esMesero && (
+                <NavLink to="/entregas" className={claseEnlace}>
+                  Entregas
+                </NavLink>
+              )}
             </nav>
-            <IndicadorTurno />
+            {esMesero ? <span /> : <IndicadorTurno />}
           </header>
 
           <main className="flex-1 p-8 max-w-7xl w-full mx-auto">
             <Routes>
               <Route path="/" element={<Mesas />} />
               <Route path="/pedido" element={<Ordenes />} />
-              {/* NUEVA RUTA: Agregamos la ruta para que React Router sepa dónde ir */}
-              <Route path="/pago" element={<PasarelaPago />} />
-              <Route path="/entregas" element={<Entregas />} />
-              <Route path="/turno" element={<Turno />} />
-              <Route path="/gastos" element={<Gastos />} />
+              {!esMesero && <Route path="/pago" element={<PasarelaPago />} />}
+              {!esMesero && <Route path="/entregas" element={<Entregas />} />}
+              {!esMesero && <Route path="/turno" element={<Turno />} />}
+              {!esMesero && <Route path="/gastos" element={<Gastos />} />}
               {esAdmin && <Route path="/admin/*" element={<Admin />} />}
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </main>
         </div>
       </Router>
-    </TurnoProvider>
+    </Turnos>
   );
 }
 

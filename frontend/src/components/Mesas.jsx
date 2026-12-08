@@ -21,6 +21,7 @@ import ModalCambiarProducto from "./ModalCambiarProducto";
 import { leerIntento, borrarIntento } from "../utils/ventaEnCurso";
 import { leerNotas, leerQuienTomo, limpiarNotasViejas } from "../utils/notasPedido";
 import { armarComanda, imprimirComanda, lineasDeDetalle } from "../utils/comanda";
+import { esMesero } from "../utils/rol";
 
 // Cada cuánto se refresca el tablero solo (por si hay varios cajeros)
 const INTERVALO_MS = 10000;
@@ -217,6 +218,8 @@ function Mesas() {
     });
 
   const ocupadas = mesas.filter((m) => m.ocupada).length;
+  // El mesero solo toma pedidos: no cobra, ni cambia ni devuelve productos ya pagados
+  const mesero = esMesero();
 
   if (cargando) {
     return (
@@ -247,13 +250,15 @@ function Mesas() {
             <RefreshCw className="w-4 h-4" />
             Actualizar
           </button>
-          <button
-            onClick={() => navigate("/pedido", { state: { mesa: null } })}
-            className="flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-900 text-sm font-bold text-white hover:bg-slate-700 cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            Venta sin número
-          </button>
+          {!mesero && (
+            <button
+              onClick={() => navigate("/pedido", { state: { mesa: null } })}
+              className="flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-900 text-sm font-bold text-white hover:bg-slate-700 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              Venta sin número
+            </button>
+          )}
         </div>
       </div>
 
@@ -394,9 +399,16 @@ function Mesas() {
                     {(() => {
                       const tandas = agruparPorTanda(orden.detalle || []);
                       const notas = leerNotas(orden.id);
-                      const quienTomo = leerQuienTomo(orden.id);
+                      const quienTomoLocal = leerQuienTomo(orden.id);
 
-                      return tandas.map(([ronda, lineas]) => (
+                      return tandas.map(([ronda, lineas]) => {
+                        // Quien tomó la tanda lo guarda el servidor; el navegador solo sirve
+                        // de respaldo para pedidos anteriores
+                        const quienTomo =
+                          lineas.find((l) => l.tomado_por_nombre)?.tomado_por_nombre ??
+                          quienTomoLocal[ronda] ??
+                          null;
+                        return (
                         <div
                           key={ronda}
                           className="rounded-xl border border-slate-200 p-3"
@@ -404,6 +416,12 @@ function Mesas() {
                           <div className="mb-2 flex items-center justify-between">
                             <p className="text-xs font-bold uppercase tracking-wide text-slate-400">
                               {tandas.length > 1 ? `Tanda ${ronda}` : "Pedido"}
+                              {quienTomo && (
+                                <span className="font-medium normal-case tracking-normal">
+                                  {" · "}
+                                  {quienTomo}
+                                </span>
+                              )}
                             </p>
                             <button
                               type="button"
@@ -414,7 +432,7 @@ function Mesas() {
                                     codigo: orden.codigo,
                                     tanda: tandas.length > 1 ? ronda : null,
                                     lineas: lineasDeDetalle(lineas, notas[ronda]),
-                                    tomo: quienTomo[ronda] ?? null,
+                                    tomo: quienTomo,
                                     reimpresion: true,
                                   }),
                                 )
@@ -440,7 +458,7 @@ function Mesas() {
                                 </span>
                                 <span className="flex items-center gap-2 text-slate-500">
                                   {formatoPesos(linea.subtotal)}
-                                  {orden.estado_pago === "PAGADA" && (
+                                  {orden.estado_pago === "PAGADA" && !mesero && (
                                     <button
                                       type="button"
                                       onClick={() => setLineaACambiar(linea)}
@@ -452,6 +470,7 @@ function Mesas() {
                                       <ArrowRightLeft className="h-4 w-4" />
                                     </button>
                                   )}
+                                  {!(mesero && orden.estado_pago === "PAGADA") && (
                                   <button
                                     type="button"
                                     onClick={() => setLineaACancelar(linea)}
@@ -466,6 +485,7 @@ function Mesas() {
                                   >
                                     <Ban className="h-4 w-4" />
                                   </button>
+                                  )}
                                 </span>
                               </li>
                             ))}
@@ -480,7 +500,8 @@ function Mesas() {
                             </div>
                           )}
                         </div>
-                      ));
+                        );
+                      });
                     })()}
                   </div>
 
@@ -531,8 +552,9 @@ function Mesas() {
                         !pagada &&
                         !orden.paga_al_final && (
                           <p className="text-xs text-slate-500 text-center">
-                            Este pedido se paga primero: cóbralo para poder
-                            entregarlo.
+                            {mesero
+                              ? "Este pedido se paga primero: el cajero lo cobra para poder entregarlo."
+                              : "Este pedido se paga primero: cóbralo para poder entregarlo."}
                           </p>
                         )}
 
@@ -548,7 +570,7 @@ function Mesas() {
                       )}
 
                       {!pagada && (
-                        <div className="grid grid-cols-2 gap-2">
+                        <div className={mesero ? "grid grid-cols-1 gap-2" : "grid grid-cols-2 gap-2"}>
                           <button
                             onClick={agregarProductos}
                             disabled={trabajando}
@@ -557,14 +579,16 @@ function Mesas() {
                             <Plus className="w-4 h-4" />
                             Agregar productos
                           </button>
-                          <button
-                            onClick={cobrar}
-                            disabled={trabajando}
-                            className="flex items-center justify-center gap-2 rounded-xl bg-indigo-600 py-3 text-sm font-bold text-white hover:bg-indigo-700 disabled:opacity-60 cursor-pointer"
-                          >
-                            <Banknote className="w-4 h-4" />
-                            Cobrar
-                          </button>
+                          {!mesero && (
+                            <button
+                              onClick={cobrar}
+                              disabled={trabajando}
+                              className="flex items-center justify-center gap-2 rounded-xl bg-indigo-600 py-3 text-sm font-bold text-white hover:bg-indigo-700 disabled:opacity-60 cursor-pointer"
+                            >
+                              <Banknote className="w-4 h-4" />
+                              Cobrar
+                            </button>
+                          )}
                         </div>
                       )}
 

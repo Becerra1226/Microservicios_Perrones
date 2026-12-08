@@ -4,10 +4,11 @@ import ItemMenu from "./ItemMenu";
 import { listarSolicitudes, obtenerPorEntregar } from "../API/facturacionApi";
 import { SECCIONES_ADMIN } from "./admin/secciones";
 import { useTurno } from "../context/TurnoContext";
+import { etiquetaDeRol } from "../utils/rol";
 
 // Botón hamburguesa + panel lateral: turno (abrir o cerrar), administración (solo ADMIN)
 // y, abajo del todo, cerrar sesión.
-function MenuLateral({ usuario, esAdmin, onLogout }) {
+function MenuLateral({ usuario, esAdmin, esMesero = false, onLogout }) {
   const [abierto, setAbierto] = useState(false);
   const { turno, abrirDialogoAbrir, abrirDialogoCerrar } = useTurno();
   // Avisos: el ADMIN ve cuántas solicitudes esperan su respuesta; el cajero, cuántas devoluciones
@@ -15,6 +16,8 @@ function MenuLateral({ usuario, esAdmin, onLogout }) {
   const [avisos, setAvisos] = useState({ pendientes: 0, porDevolver: 0 });
 
   useEffect(() => {
+    // El mesero no tiene avisos de caja
+    if (esMesero) return undefined;
     let activo = true;
     const consultar = async () => {
       try {
@@ -36,7 +39,7 @@ function MenuLateral({ usuario, esAdmin, onLogout }) {
       clearTimeout(primera);
       clearInterval(temporizador);
     };
-  }, [esAdmin, abierto]);
+  }, [esAdmin, esMesero, abierto]);
 
   const totalAvisos = avisos.pendientes + avisos.porDevolver;
 
@@ -76,7 +79,7 @@ function MenuLateral({ usuario, esAdmin, onLogout }) {
             <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
               <div className="min-w-0">
                 <p className="truncate font-bold text-slate-900">{usuario.nombre || "Usuario"}</p>
-                <p className="text-xs text-slate-400">{esAdmin ? "Administrador" : "Cajero"}</p>
+                <p className="text-xs text-slate-400">{etiquetaDeRol(esAdmin ? "ADMIN" : esMesero ? "MESERO" : "CAJERO")}</p>
               </div>
               <button
                 onClick={cerrarMenu}
@@ -88,6 +91,7 @@ function MenuLateral({ usuario, esAdmin, onLogout }) {
             </div>
 
             <nav className="flex-1 space-y-5 overflow-y-auto p-3">
+              {!esMesero && (
               <div className="space-y-1">
                 <p className="px-3 pb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">
                   Mi caja
@@ -123,6 +127,7 @@ function MenuLateral({ usuario, esAdmin, onLogout }) {
                   insignia={avisos.porDevolver}
                 />
               </div>
+              )}
 
               {esAdmin && (
                 <div className="space-y-1">

@@ -197,7 +197,9 @@ function AdminUsuarios() {
                       className={`rounded-full px-3 py-1 text-xs font-bold ${
                         u.rol === "ADMIN"
                           ? "bg-indigo-100 text-indigo-700"
-                          : "bg-slate-100 text-slate-600"
+                          : u.rol === "MESERO"
+                            ? "bg-emerald-100 text-emerald-700"
+                            : "bg-slate-100 text-slate-600"
                       }`}
                     >
                       {u.rol}
@@ -304,6 +306,7 @@ function AdminUsuarios() {
                   className={`${entrada} bg-white`}
                 >
                   <option value="CAJERO">CAJERO</option>
+                  <option value="MESERO">MESERO</option>
                   <option value="ADMIN">ADMIN</option>
                 </select>
               </label>

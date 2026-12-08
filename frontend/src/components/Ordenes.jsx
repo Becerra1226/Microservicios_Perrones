@@ -10,6 +10,7 @@ import {
 } from "../utils/pedido";
 import { guardarNotas, guardarQuienTomo } from "../utils/notasPedido";
 import { obtenerUsuarioSesion } from "../API/http";
+import { esMesero } from "../utils/rol";
 import {
   armarComanda,
   imprimirComanda,
@@ -58,6 +59,8 @@ const mensajeDe = (err) =>
 
 function Ordenes() {
   const location = useLocation();
+  // El mesero solo toma el pedido (cuenta abierta): el cobro lo hace el cajero
+  const mesero = esMesero();
 
   // Para qué es este pedido: una mesa, una cuenta abierta a la que se le agrega, o sin número.
   // Si es otra mesa distinta de la del carrito guardado, el carrito se descarta.
@@ -617,7 +620,7 @@ function Ordenes() {
                 Agregar a la mesa
               </button>
             ) : contexto.mesa !== null ? (
-              <div className="grid grid-cols-2 gap-2">
+              <div className={mesero ? "grid grid-cols-1 gap-2" : "grid grid-cols-2 gap-2"}>
                 <button
                   onClick={dejarCuentaAbierta}
                   disabled={orden.length === 0 || enviando}
@@ -626,14 +629,20 @@ function Ordenes() {
                   {enviando && <Loader2 className="w-4 h-4 animate-spin" />}
                   Dejar cuenta abierta
                 </button>
-                <button
-                  onClick={irAPago}
-                  disabled={orden.length === 0 || enviando}
-                  className="bg-slate-950 text-white py-3.5 rounded-xl font-bold shadow-md hover:bg-slate-900 focus:ring-4 focus:ring-slate-200 transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-                >
-                  Cobrar ahora
-                </button>
+                {!mesero && (
+                  <button
+                    onClick={irAPago}
+                    disabled={orden.length === 0 || enviando}
+                    className="bg-slate-950 text-white py-3.5 rounded-xl font-bold shadow-md hover:bg-slate-900 focus:ring-4 focus:ring-slate-200 transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    Cobrar ahora
+                  </button>
+                )}
               </div>
+            ) : mesero ? (
+              <p className="rounded-lg bg-slate-100 px-3 py-3 text-center text-sm text-slate-600">
+                Los pedidos sin mesa los toma el cajero. Vuelve al tablero y elige una mesa.
+              </p>
             ) : (
               <button
                 onClick={irAPago}

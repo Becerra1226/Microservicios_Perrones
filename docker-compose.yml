@@ -81,6 +81,8 @@ services:
       PRODUCTOS_URL: http://productos:3001
       # Ordenes le pregunta a turnos si hay un turno abierto antes de dejar que un mesero tome pedidos
       TURNOS_URL: http://turnos:3005
+      # Ordenes le pide a inventario que descuente los insumos al enviar un pedido a cocina (si no responde, el pedido sigue)
+      INVENTARIO_URL: http://inventario:3006
       # Clave compartida con facturacion: sin ella ordenes rechaza marcar pagos, anular o cambiar productos
       INTERNAL_KEY: ${INTERNAL_KEY:?Falta INTERNAL_KEY, agregala al .env (mira .env.example)}
     depends_on:
@@ -108,6 +110,26 @@ services:
       # Tambien consulta a Ordenes (por HTTP, al cerrar) para no dejar cerrar con pedidos abiertos
       ORDENES_URL: http://ordenes:3002
       # Ordenes le pregunta si hay un turno abierto (para los meseros) y lo hace con la clave interna
+      INTERNAL_KEY: ${INTERNAL_KEY:?Falta INTERNAL_KEY, agregala al .env (mira .env.example)}
+    depends_on:
+      - mysql-server
+
+  inventario:
+    image: ms-inventario
+    build: ./inventario
+    container_name: ms-inventario
+    ports:
+      - "3006:3006"
+    environment:
+      DB_HOST: mysql-server
+      DB_PORT: 3306
+      DB_USER: root
+      DB_PASSWORD:
+      DB_NAME: inventario
+      PORT: 3006
+      TZ: America/Bogota
+      JWT_SECRET: ${JWT_SECRET:?Falta JWT_SECRET, copia .env.example a .env y completa el valor}
+      # La misma clave de ordenes: inventario la exige cuando ordenes descuenta o devuelve insumos
       INTERNAL_KEY: ${INTERNAL_KEY:?Falta INTERNAL_KEY, agregala al .env (mira .env.example)}
     depends_on:
       - mysql-server
@@ -148,6 +170,7 @@ services:
       - ordenes
       - facturacion
       - turnos
+      - inventario
 
 # --- VOLUMEN PARA LA BASE DE DATOS ---
 volumes:

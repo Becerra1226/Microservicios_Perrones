@@ -598,6 +598,15 @@ async function cancelarProducto(
     const total = Number(suma[0].total);
     const sinProductos = Number(suma[0].lineas) === 0;
 
+    // Para el inventario: lo cancelado solo vuelve si todavía no salió de cocina (el pedido sigue
+    // en preparación y esa línea es de la última tanda, la que cocina tiene en marcha)
+    const [maxima] = await conexion.query(
+      "SELECT COALESCE(MAX(ronda), 0) AS ronda FROM detalle_orden WHERE orden_id = ?",
+      [orden_id],
+    );
+    const rondaMasNueva = Math.max(Number(maxima[0].ronda), Number(linea.ronda));
+    const devolverInventario = orden.estado === "PENDIENTE" && Number(linea.ronda) === rondaMasNueva;
+
     await conexion.query(
       `UPDATE ordenes SET subtotal = ?, total = ?,
           estado = CASE WHEN ? THEN 'CANCELADA' ELSE estado END
@@ -605,7 +614,7 @@ async function cancelarProducto(
       [total, total, sinProductos ? 1 : 0, orden_id],
     );
 
-    await conexion.query(
+    const [cancelacion] = await conexion.query(
       `INSERT INTO cancelaciones
          (orden_id, tipo, detalle_id, producto_id, nombre_producto, cantidad, valor, motivo,
           estado_orden, usuario_id, usuario_nombre)
@@ -632,6 +641,13 @@ async function cancelarProducto(
       total,
       orden_cancelada: sinProductos,
       estado: sinProductos ? "CANCELADA" : orden.estado,
+      // Datos para el inventario (el controlador no los devuelve al navegador)
+      inventario: {
+        cancelacion_id: Number(cancelacion.insertId),
+        producto_id: Number(linea.producto_id),
+        unidades: quitar,
+        devolver: devolverInventario,
+      },
     };
   } catch (error) {
     try {

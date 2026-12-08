@@ -159,6 +159,39 @@ async function exigirTurnoSiEsMesero(req) {
   }
 }
 
+// Inventario: descuenta (VENTA) o devuelve (DEVOLUCION) los insumos de unos productos según sus
+// recetas. Es un extra: si el servicio de inventario no responde o no está configurado, el pedido
+// sigue adelante (ya está guardado) y solo queda un aviso en el log. La referencia identifica la
+// tanda o la cancelación: si se repite, inventario no descuenta dos veces.
+// Devuelve lo que contestó inventario ({ avisos, sin_receta, ... }) o null.
+async function moverInventario({ referencia, tipo, lineas, authorization }) {
+  const url = process.env.INVENTARIO_URL;
+  const clave = process.env.INTERNAL_KEY;
+  const utiles = (lineas || []).filter((l) => Number(l.cantidad) >= 1);
+
+  if (!url || !clave || utiles.length === 0) return null;
+
+  try {
+    const respuesta = await axios.post(
+      `${url}/inventario/consumos`,
+      {
+        referencia,
+        tipo,
+        lineas: utiles.map((l) => ({ producto_id: Number(l.producto_id), cantidad: Number(l.cantidad) })),
+      },
+      { headers: { Authorization: authorization, "X-Clave-Interna": clave }, timeout: 4000 },
+    );
+    return respuesta.data || null;
+  } catch (error) {
+    console.error(
+      `[INVENTARIO] No se pudo ${tipo === "VENTA" ? "descontar" : "devolver"} (${referencia}): ${
+        error.response?.data?.error || error.message
+      }`,
+    );
+    return null;
+  }
+}
+
 function idValido(valor) {
   const id = aEntero(valor);
   return id > 0 ? id : null;
@@ -697,8 +730,16 @@ router.post("/ordenes", async (req, res) => {
       throw error;
     }
 
+    const inventario = await moverInventario({
+      referencia: `ORD-${creada.orden_id}-T1`,
+      tipo: "VENTA",
+      lineas: detalleOrden,
+      authorization: req.headers.authorization,
+    });
+
     res.status(201).json({
       mensaje: "Orden creada correctamente",
+      avisos_inventario: inventario?.avisos || [],
       orden_id: creada.orden_id,
       codigo: creada.codigo,
       mesa,
@@ -762,8 +803,16 @@ router.post("/ordenes/:id/productos", async (req, res) => {
       throw error;
     }
 
+    const inventario = await moverInventario({
+      referencia: `ORD-${id}-T${resultado.ronda}`,
+      tipo: "VENTA",
+      lineas: detalleOrden,
+      authorization: req.headers.authorization,
+    });
+
     res.status(201).json({
       mensaje: "Productos agregados correctamente",
+      avisos_inventario: inventario?.avisos || [],
       orden_id: id,
       ronda: resultado.ronda,
       estado: resultado.estado,
@@ -847,6 +896,8 @@ router.patch("/ordenes/:id/estado", async (req, res) => {
       });
     }
 
+    let detalleCancelado = [];
+
     if (estado === "CANCELADA") {
       if (orden.estado_pago === "PAGADA") {
         return res.status(409).json({
@@ -857,6 +908,7 @@ router.patch("/ordenes/:id/estado", async (req, res) => {
       // Con varias tandas, las primeras pudieron servirse ya: cancelar todo
       // borraría lo que el cliente ya consumió
       const detalle = await ordenesModel.getDetalleOrden(id);
+      detalleCancelado = detalle;
       const tandas = Math.max(1, ...detalle.map((linea) => Number(linea.ronda)));
 
       if (tandas > 1) {
@@ -889,6 +941,17 @@ router.patch("/ordenes/:id/estado", async (req, res) => {
     if (filas === 0) {
       return res.status(409).json({
         error: "La orden cambió mientras se actualizaba, consúltala de nuevo",
+      });
+    }
+
+    // Si se cancela un pedido que todavía no salió de cocina, sus insumos vuelven al inventario
+    // (uno que ya estaba listo se preparó: queda gastado)
+    if (estado === "CANCELADA" && orden.estado === "PENDIENTE") {
+      await moverInventario({
+        referencia: `ORD-${id}-X`,
+        tipo: "DEVOLUCION",
+        lineas: detalleCancelado.map((l) => ({ producto_id: l.producto_id, cantidad: l.cantidad })),
+        authorization: req.headers.authorization,
       });
     }
 
@@ -944,11 +1007,21 @@ router.post("/ordenes/:id/cancelar-producto", async (req, res) => {
       usuario_nombre: nombreDe(req.usuario),
     });
 
+    const { inventario, ...paraElNavegador } = resultado;
+    if (inventario?.devolver) {
+      await moverInventario({
+        referencia: `CAN-${inventario.cancelacion_id}`,
+        tipo: "DEVOLUCION",
+        lineas: [{ producto_id: inventario.producto_id, cantidad: inventario.unidades }],
+        authorization: req.headers.authorization,
+      });
+    }
+
     res.json({
       mensaje: resultado.orden_cancelada
         ? "Producto cancelado: como no quedaba ninguno, la orden quedó cancelada"
         : "Producto cancelado",
-      ...resultado,
+      ...paraElNavegador,
     });
   } catch (error) {
     if (error instanceof ordenesModel.CancelacionError) {
@@ -1012,6 +1085,23 @@ router.post("/ordenes/:id/cambiar-producto", requireServicio(), async (req, res)
       usuario_id: req.usuario.sub,
       usuario_nombre: nombreDe(req.usuario),
     });
+
+    // Inventario: el producto nuevo se prepara (se descuenta); el anterior solo vuelve si todavía
+    // no había salido de cocina
+    await moverInventario({
+      referencia: `CB-${referencia}-N`,
+      tipo: "VENTA",
+      lineas: [{ producto_id: resultado.producto_nuevo_id, cantidad: resultado.cantidad }],
+      authorization: req.headers.authorization,
+    });
+    if (resultado.estado_antes === "PENDIENTE") {
+      await moverInventario({
+        referencia: `CB-${referencia}-A`,
+        tipo: "DEVOLUCION",
+        lineas: [{ producto_id: resultado.producto_anterior_id, cantidad: resultado.cantidad }],
+        authorization: req.headers.authorization,
+      });
+    }
 
     res.json({
       mensaje: resultado.reabierta

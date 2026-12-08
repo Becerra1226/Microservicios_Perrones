@@ -26,15 +26,15 @@ Todo el dinero se maneja en **pesos enteros** (en Colombia no hay centavos): el 
 ```text
                        Navegador (frontend React, :5173)
                                       |
+        +-----------+-----------+-----+-----+-------------+-----------+-----------+
+        |           |           |           |             |           |
+   usuarios      productos    ordenes    facturacion    turnos     inventario
+     :3003         :3001       :3002        :3004        :3005        :3006
+        |           |           |           |             |           |
         +-----------+-----------+-----+-----+-------------+-----------+
-        |           |           |           |             |
-   usuarios      productos    ordenes    facturacion    turnos
-     :3003         :3001       :3002        :3004        :3005
-        |           |           |           |             |
-        +-----------+-----------+-----+-----+-------------+
                                       |
                               MySQL 8 (:3306)
-                 usuarios / perrones / ordenes / facturacion / turnos
+             usuarios / perrones / ordenes / facturacion / turnos / inventario
 ```
 
 | Servicio | Puerto | Base de datos | Qué hace |
@@ -44,6 +44,7 @@ Todo el dinero se maneja en **pesos enteros** (en Colombia no hay centavos): el 
 | `ordenes` | 3002 | `ordenes` | Pedidos, mesas, tandas y estados. |
 | `facturacion` | 3004 | `facturacion` | Cobro (factura + pagos) y reportes de ventas. |
 | `turnos` | 3005 | `turnos` | Apertura y cierre de caja, cuadre, comprobantes y datáfono. |
+| `inventario` | 3006 | `inventario` | Insumos, recetas, compras, producción (bolsas), mermas, conteos y descuento al enviar un pedido a cocina. |
 | `frontend` | 5173 | (ninguna) | Interfaz web para cajeros y administrador. |
 
 **Cómo se hablan entre sí**
@@ -53,6 +54,7 @@ Todo el dinero se maneja en **pesos enteros** (en Colombia no hay centavos): el 
 * `ordenes` consulta a `productos` para tomar el nombre y el precio de cada producto (guarda una copia, así borrar un producto no daña pedidos ni facturas viejas).
 * `facturacion` marca la orden como pagada en `ordenes` y, antes de cobrar, le pregunta a `turnos` si quien cobra tiene un turno abierto.
 * `turnos` le pide a `facturacion` las ventas de un turno al cerrarlo.
+* `ordenes` le pide a `inventario` (con la clave interna) que descuente los insumos de la receta al enviar un pedido o una tanda a cocina, y que los devuelva si se cancela antes de salir. Es un extra: si `inventario` no responde, el pedido se toma igual y solo queda un aviso `[INVENTARIO]` en el log de `ordenes`.
 * Cada servicio tiene su propia base de datos dentro del mismo MySQL. No comparten tablas.
 
 ---
@@ -71,7 +73,7 @@ Requisitos: **Docker** y **Docker Compose**.
    node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
    ```
 
-   El `.env` está ignorado por git. `JWT_EXPIRES_IN` (por defecto `12h`) es el **tope de una sesión**: cada token dura solo 15 minutos (`TOKEN_DURACION`) y se renueva solo mientras la app está abierta, pero a las 12 horas hay que volver a iniciar sesión ([ver sesión y bloqueo de login](#sesión-y-bloqueo-de-login)). **`INTERNAL_KEY`** es una clave que solo conocen `facturacion`, `ordenes` y `turnos` (ver [más abajo](#seguridad-entre-servicios)); sin ella `docker compose` no arranca. Si ya tenías un `.env`, agrégale la línea `INTERNAL_KEY=...` antes de reconstruir.
+   El `.env` está ignorado por git. `JWT_EXPIRES_IN` (por defecto `12h`) es el **tope de una sesión**: cada token dura solo 15 minutos (`TOKEN_DURACION`) y se renueva solo mientras la app está abierta, pero a las 12 horas hay que volver a iniciar sesión ([ver sesión y bloqueo de login](#sesión-y-bloqueo-de-login)). **`INTERNAL_KEY`** es una clave que solo conocen `facturacion`, `ordenes`, `turnos` e `inventario` (ver [más abajo](#seguridad-entre-servicios)); sin ella `docker compose` no arranca. Si ya tenías un `.env`, agrégale la línea `INTERNAL_KEY=...` antes de reconstruir.
 
 2. (Opcional) **Aviso por correo cuando se bloquea una cuenta.** Sin esto el bloqueo funciona igual, pero nadie recibe el aviso (queda en el log de `usuarios`). Para activarlo:
 
@@ -198,7 +200,20 @@ En **Menú → Administración**:
 
 El menú también tiene **Cerrar sesión** en la parte de abajo.
 
-### 8. Cancelar, anular y devolver
+### 8. Inventario (cajero y administrador)
+
+**Menú → Inventario** lleva la cuenta de lo que hay en la cocina. El mesero no entra. Tiene tres pestañas: **Existencias**, **Producciones** y **Recetas**.
+
+* **Insumos.** Cada cosa que se cuenta es un insumo: *Carne cruda* (kg), *Bolsa de carne 150 g* (bolsa), *Pan* (unidad)... Se crean con **Nuevo insumo** (nombre, unidad y, si quieres, "avisar cuando quede menos de"). Pueden ser **comprados** o **producidos en la cocina** (lo que sale de transformar otro insumo). El cajero también puede crearlos y cambiar su nombre o su mínimo; la unidad no se cambia cuando ya tiene movimientos.
+* **Dar ingreso (compra).** Cuando llega mercancía se anota cuánto llegó y **cuánto se pagó en total**. Con eso el sistema calcula el costo por unidad (promedio ponderado: si compras a otro precio, el costo se promedia con lo que ya había).
+* **Producir.** Es el paso de transformar: por ejemplo, llegaron 10 kg de carne, se porcionan y salen 60 bolsas. En *Producir* se elige lo que se gasta (10 kg de carne cruda) y lo que se produce (60 bolsas de carne); la carne baja y las bolsas suben. Si dices cuánto pesa cada bolsa (0,15 kg), el sistema calcula **cuánto se perdió al porcionar** (en el ejemplo, 1 kg). El costo de lo gastado pasa a las bolsas (queda el costo por bolsa). No deja gastar más de lo que hay.
+* **Merma.** Lo que se daña, se cae o se regala, con su motivo. Tampoco puede ser más de lo que hay.
+* **Contar inventario.** Se escribe lo que realmente hay de los insumos que se quieran contar (los demás no se tocan); al guardar, el inventario se ajusta a lo contado y la diferencia queda anotada con el nombre de quien contó.
+* **Historial** de cada insumo: cada entrada y salida con fecha, cantidad, cuánto quedó y quién la hizo.
+* **Recetas.** En la pestaña *Recetas* se elige cada producto del menú y se dice cuánto gasta **una** unidad (hamburguesa = 1 bolsa de carne + 1 pan). Con los costos de las compras, la pantalla muestra el **costo de cada plato y su ganancia**. Un producto sin receta simplemente no descuenta nada.
+* **Descuento automático.** Cuando un pedido (o una tanda) se envía a cocina, se descuentan los insumos de las recetas de sus productos. **Nunca se bloquea la venta por falta de existencias**: el insumo puede quedar en cero o en negativo, y solo se avisa (franja amarilla en la pantalla, y un número rojo en el botón *Menú* con cuántos insumos están agotados o bajos). Si el conteo no coincide con la realidad, se corrige con un conteo físico. Si se cancela un producto o un pedido **antes de que salga de cocina** (sigue en preparación y es la última tanda), sus insumos **vuelven** al inventario; si ya estaba listo o entregado, se da por gastado. El cambio de un producto descuenta el nuevo y devuelve el anterior solo si aún estaba en preparación. Las devoluciones y anulaciones de ventas ya cobradas **no** devuelven insumos (el plato ya se preparó).
+
+### 9. Cancelar, anular y devolver
 
 Toda cancelación exige un **motivo escrito** (entre 5 y 255 letras) que el administrador puede revisar después.
 
@@ -257,7 +272,8 @@ Que un botón no aparezca en la pantalla no basta: cualquiera con una sesión pu
 * `PATCH /ordenes/:id/pago` (marcar un pedido como pagado), `POST /ordenes/:id/anular` y `POST /ordenes/:id/cambiar-producto` **solo las acepta `ordenes` si traen la clave interna** (`INTERNAL_KEY`, encabezado `X-Clave-Interna`). Esa clave la tienen `facturacion` y `ordenes`, el navegador no. Así un pedido solo se marca pagado cuando facturación creó la factura, y un producto cobrado solo se cambia pasando por el cobro del excedente o la devolución de la diferencia. Sin la clave (o con otra), responde 403, incluso con un token de ADMIN; si el servidor no la tiene configurada, rechaza todo.
 * Un cajero solo ve las facturas que cobró él (`GET /facturas`, `GET /facturas/:id`); el ADMIN ve todas.
 * Cancelar productos o pedidos que no se han pagado ya se rechaza en el servidor si el pedido está pagado (hay que pasar por una solicitud de devolución).
-* Para cambiar la clave: edita `INTERNAL_KEY` en el `.env` y reconstruye `ordenes` y `facturacion` (`docker compose up -d --build ordenes facturacion`). Usa una distinta de `JWT_SECRET`.
+* `POST /inventario/consumos` (descontar o devolver insumos) tampoco la acepta `inventario` sin la clave interna: solo la llama `ordenes`. El resto del inventario es de ADMIN y CAJERO.
+* Para cambiar la clave: edita `INTERNAL_KEY` en el `.env` y reconstruye los servicios que la usan (`docker compose up -d --build ordenes facturacion turnos inventario`). Usa una distinta de `JWT_SECRET`.
 
 Un administrador no puede borrarse a sí mismo ni quitarse el rol de ADMIN (así siempre queda al menos uno).
 
@@ -392,6 +408,26 @@ Categorías válidas: `Perros`, `Perras`, `Desgranados/Salchipapa`, `Bebidas`, `
 
 Los reportes devuelven: `facturas`, `subtotal`, `propinas`, `total`, `por_metodo` (por cada método: `total`, `pagos` y `facturas`), `devoluciones` (total y por método de lo devuelto a clientes), `solicitudes_pendientes` y `lista` (hasta 500 facturas, cada una con su `estado`, sus `pagos` para poder filtrar por método y un resumen de sus `solicitudes`).
 
+### inventario (`:3006`)
+
+El servicio es de ADMIN y CAJERO (el MESERO recibe 403). Las cantidades aceptan hasta 4 decimales y pueden venir como número o como texto (`"1,5"` o `"1.5"`).
+
+| Método y ruta | Quién | Descripción |
+|---|---|---|
+| `GET /inventario/insumos[?todos=1]` | ADMIN, CAJERO | Insumos con `stock`, `minimo`, `costo_promedio`, `valor` y `estado` (`OK`, `BAJO`, `AGOTADO`). `todos=1` incluye los desactivados. |
+| `GET /inventario/avisos` | ADMIN, CAJERO | `{agotados, bajos, lista}`: lo que alimenta el número rojo del menú. |
+| `POST /inventario/insumos` | ADMIN, CAJERO | `{nombre, unidad, tipo?, minimo?}`. `tipo` es `COMPRADO` (por defecto) o `PRODUCIDO`. 409 si el nombre ya existe. |
+| `PATCH /inventario/insumos/:id` | ADMIN, CAJERO | `{nombre?, unidad?, minimo?, activo?}`. 409 si cambias la unidad con movimientos o desactivas un insumo que está en recetas. |
+| `GET /inventario/insumos/:id/movimientos` | ADMIN, CAJERO | Historial (`?limite=` hasta 1000, `?desde=&hasta=` en AAAA-MM-DD): `{insumo, movimientos}`. |
+| `POST /inventario/entradas` | ADMIN, CAJERO | Compra: `{insumo_id, cantidad, costo_total, nota?}`. Actualiza el costo promedio. |
+| `POST /inventario/mermas` | ADMIN, CAJERO | `{insumo_id, cantidad, motivo}` (motivo de 3 letras o más). 409 si es más de lo que hay. |
+| `POST /inventario/producciones` | ADMIN, CAJERO | `{origen_id, cantidad_usada, resultado_id, cantidad_obtenida, peso_por_unidad?, notas?}`. Devuelve la pérdida y el costo por unidad. 409 si no alcanza lo que se gasta; 400 si las unidades pesan más de lo gastado. Todo en una transacción. |
+| `GET /inventario/producciones` | ADMIN, CAJERO | Últimas producciones. |
+| `POST /inventario/conteos` | ADMIN, CAJERO | `{items: [{insumo_id, contado}], nota?}` (hasta 300, sin repetir). Ajusta cada insumo a lo contado y devuelve las diferencias. |
+| `GET /inventario/recetas` | ADMIN, CAJERO | Recetas por producto, con su costo de una unidad. |
+| `PUT /inventario/recetas/:producto_id` | ADMIN, CAJERO | `{ingredientes: [{insumo_id, cantidad}]}` reemplaza la receta (lista vacía = sin receta). |
+| `POST /inventario/consumos` | Solo el sistema (token + clave interna) | Lo llama `ordenes`: `{referencia, tipo: "VENTA" \| "DEVOLUCION", lineas: [{producto_id, cantidad}]}`. La `referencia` identifica la tanda (`ORD-12-T1`), la cancelación (`ORD-12-X`, `CAN-77`) o el cambio (`CB-...`): si se repite, no se descuenta dos veces. Nunca falla por falta de stock; devuelve `{aplicado, repetido, avisos, sin_receta}`. |
+
 ### turnos (`:3005`)
 
 | Método y ruta | Quién | Descripción |
@@ -420,7 +456,7 @@ Los reportes devuelven: `facturas`, `subtotal`, `propinas`, `total`, `por_metodo
 
 ## Bases de datos y migraciones
 
-Esquemas completos (se ejecutan solos con el volumen vacío): `databases/1_perrones.sql` (productos), `2_ordenes.sql`, `3_facturacion.sql`, `4_usuarios.sql` (incluye el admin inicial) y `5_turnos.sql`.
+Esquemas completos (se ejecutan solos con el volumen vacío): `databases/1_perrones.sql` (productos), `2_ordenes.sql`, `3_facturacion.sql`, `4_usuarios.sql` (incluye el admin inicial), `5_turnos.sql` y `6_inventario.sql`.
 
 Si ya tienes datos, aplica solo las migraciones que falten, en orden, de `databases/migraciones/`. Cada una tiene su par `_revertir`. **Solo agregan** columnas o tablas; no borran datos.
 
@@ -439,6 +475,7 @@ Si ya tienes datos, aplica solo las migraciones que falten, en orden, de `databa
 | 011 | Sesiones y bloqueo de login: tablas `usuarios.sesiones` e `usuarios.intentos_login`. Se puede repetir sin problema. **Aplícala antes de reconstruir** `usuarios`: sin esas tablas nadie puede iniciar sesión. |
 | 012 | Rol MESERO (`usuarios.rol`) y quién tomó cada pedido y cada tanda (`ordenes.tomado_por`, `ordenes.tomado_por_nombre`, `detalle_orden.tomado_por_nombre`). Se puede repetir sin problema. **Aplícala antes de reconstruir** `usuarios` y `ordenes`: las consultas ya leen esas columnas. Los pedidos anteriores quedan sin nombre (la comanda usa entonces el que guardó el navegador, si lo hay). |
 | 013 | Notas del pedido en el servidor: `detalle_orden.sin` (lo que el cliente no quiere en cada producto). Se puede repetir sin problema. **Aplícala antes de reconstruir** `ordenes`. |
+| 014 | Servicio de inventario: base nueva `inventario` (insumos, recetas, movimientos, producciones y consumos). Se puede repetir sin problema; no toca ninguna otra base. **Aplícala antes de levantar** `inventario` (con el volumen vacío se crea sola desde `6_inventario.sql`). |
 
 Cómo aplicar una migración en la base que está corriendo en Docker:
 
@@ -455,7 +492,7 @@ Si una migración ya estaba aplicada, mostrará un error "Duplicate column": es 
 
 En la carpeta `scripts/` (Windows PowerShell):
 
-* **`verificar_flujo.ps1`**: prueba de punta a punta contra el sistema real en Docker (seguridad, sesiones y bloqueo de login, órdenes, facturación, reintentos y peticiones simultáneas, mesas, panel de administración, turnos y coherencia de todos los datos). Pide la contraseña del admin y crea sus propios datos de prueba (incluido un producto temporal que luego borra). Con `-Limpiar` borra al final los datos de prueba que creó. **Nunca toca los productos reales.** Para probar las rutas internas de ordenes (y el candado del total) necesita la `INTERNAL_KEY`: la lee del `.env` de la carpeta del proyecto o se la das con `-ClaveInterna`; sin ella omite esa prueba y avisa. Si hay pedidos abiertos que no son de la prueba, se detiene y avisa (con ellos abiertos no se podría cerrar ningún turno de prueba); con **`-ResolverPedidosAbiertos`** los deja en orden (entrega los pagados y cancela los no pagados con un motivo de prueba), así que úsalo solo si son de pruebas.
+* **`verificar_flujo.ps1`**: prueba de punta a punta contra el sistema real en Docker (seguridad, sesiones y bloqueo de login, órdenes, facturación, reintentos y peticiones simultáneas, mesas, panel de administración, turnos, inventario y coherencia de todos los datos). Pide la contraseña del admin y crea sus propios datos de prueba (incluido un producto temporal que luego borra). Con `-Limpiar` borra al final los datos de prueba que creó. **Nunca toca los productos reales.** Para probar las rutas internas de ordenes (y el candado del total) necesita la `INTERNAL_KEY`: la lee del `.env` de la carpeta del proyecto o se la das con `-ClaveInterna`; sin ella omite esa prueba y avisa. Si hay pedidos abiertos que no son de la prueba, se detiene y avisa (con ellos abiertos no se podría cerrar ningún turno de prueba); con **`-ResolverPedidosAbiertos`** los deja en orden (entrega los pagados y cancela los no pagados con un motivo de prueba), así que úsalo solo si son de pruebas.
 
   ```powershell
   powershell -ExecutionPolicy Bypass -File .\scripts\verificar_flujo.ps1 -Limpiar
@@ -477,11 +514,11 @@ Estructura:
 
 ```text
 .
-├── docker-compose.yml        # MySQL + los 5 servicios + frontend
+├── docker-compose.yml        # MySQL + los 6 servicios + frontend
 ├── .env.example              # JWT_SECRET y duración de la sesión
-├── databases/                # esquemas (1 a 5) y migraciones/
+├── databases/                # esquemas (1 a 6) y migraciones/
 ├── scripts/                  # verificación y revisión de datos
-├── usuarios/ productos/ ordenes/ facturacion/ turnos/
+├── usuarios/ productos/ ordenes/ facturacion/ turnos/ inventario/
 │   ├── Dockerfile
 │   ├── .env.example
 │   └── src/
@@ -521,7 +558,7 @@ npm run lint             # revisión de código
 
 Notas para quien programe:
 
-* El `middlewares/auth.js` es el mismo en los cinco servicios (valida el token y ofrece `requireRol("ADMIN")`). Los tokens se firman con una implementación propia de JWT HS256 usando `crypto`.
+* El `middlewares/auth.js` es el mismo en los seis servicios (valida el token y ofrece `requireRol("ADMIN")`). Los tokens se firman con una implementación propia de JWT HS256 usando `crypto`.
 * Los montos son enteros en todas las capas; los servicios validan y rechazan decimales.
 * En el frontend, las constantes y los hooks van en archivos `.js` aparte de los componentes (regla de `react-refresh`), y las cargas iniciales se hacen con `setTimeout(cargar, 0)` (regla de ESLint del proyecto).
 * El estado del turno (abierto o cerrado) vive en `context/TurnoContext.js` y `TurnoProvider.jsx`; las funciones de `API/turnosApi.js` emiten el evento `turno-cambiado` para refrescar las pantallas.
@@ -533,17 +570,17 @@ Notas para quien programe:
 * El token se guarda en `localStorage` del navegador (no en una cookie `httpOnly`): si alguien lograra inyectar código en la página, podría leerlo. Por eso dura solo 15 minutos y cerrar sesión lo revoca en el servidor.
 * El bloqueo de login es por correo, no por dirección IP: quien conozca un correo real puede bloquear esa cuenta 30 minutos escribiendo claves malas (el ADMIN la desbloquea). A cambio, un atacante no puede probar claves sin límite. El aviso por correo necesita `nodemailer` instalado en `usuarios` (ver Puesta en marcha); sin él el bloqueo funciona pero solo queda en el log.
 * Un cambio de rol o la eliminación de un usuario se nota al renovar la sesión (hasta 15 minutos después), no al instante.
-* Los productos devueltos no vuelven a ningún inventario (no hay inventario todavía) y una devolución parcial no cambia el pedido de cocina (el cambio de producto sí lo corrige).
+* Los productos devueltos o anulados en una venta ya cobrada no devuelven insumos al inventario (el plato ya se preparó) y una devolución parcial no cambia el pedido de cocina (el cambio de producto sí lo corrige).
 * Una venta solo admite una solicitud pendiente a la vez, y mientras la tenga no se puede cambiar un producto.
 * Un cambio de producto que reabre un pedido ya entregado falla si otra orden ya ocupó la mesa (el mensaje lo explica).
 * La comanda se imprime desde el navegador del cajero: no hay una impresora de cocina conectada al servidor ni pantalla de cocina. El nombre de quien tomó el pedido y las notas "sin ingredientes" ya las guarda el servidor (la reimpresión desde cualquier equipo las trae; solo los pedidos anteriores dependen del navegador). La comanda de un cambio de producto no dice qué producto salió (solo trae el nuevo).
 * Si el registro del cambio fallara en facturación justo después de corregirse la orden, no se revierte solo: queda el aviso `[CRITICO]` en el log y la revisión 36 de `consistencia.sql`.
-* La clave interna protege las rutas de `ordenes` que mueven dinero, pero quien tenga acceso al `.env` o a los contenedores la conoce: no sustituye proteger el servidor. Los puertos de los servicios (3001 a 3005) siguen publicados para que el navegador los use; en producción conviene dejar abierto solo el del frontend y poner el resto detrás de un proxy.
+* La clave interna protege las rutas de `ordenes` que mueven dinero, pero quien tenga acceso al `.env` o a los contenedores la conoce: no sustituye proteger el servidor. Los puertos de los servicios (3001 a 3006) siguen publicados para que el navegador los use; en producción conviene dejar abierto solo el del frontend y poner el resto detrás de un proxy.
 * Si un cobro cae justo entre la lectura del resumen y el cierre del turno, esa factura queda con el turno pero fuera de la foto del cierre (la revisión 13 de `consistencia.sql` lo detecta).
 * Deshacer el pago de una cuenta ya cerrada falla si otra orden ya ocupó la mesa.
 * Los comprobantes de transferencia guardan solo el valor, no la foto.
 * Pendiente de decidir: el resto de la matriz de permisos del cajero.
-* Ideas a futuro: retiros e ingresos de efectivo durante el turno, firma o sello en el ticket de cierre, inventario, nota crédito electrónica, subir imágenes de productos (hoy solo enlace), editar el nombre de cada mesa y factura electrónica ante la DIAN.
+* Ideas a futuro: retiros e ingresos de efectivo durante el turno, firma o sello en el ticket de cierre, nota crédito electrónica, subir imágenes de productos (hoy solo enlace), editar el nombre de cada mesa y factura electrónica ante la DIAN.
 
 ---
 

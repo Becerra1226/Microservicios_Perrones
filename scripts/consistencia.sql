@@ -5,7 +5,8 @@
 --   docker cp scripts\consistencia.sql perrones_db:/tmp/consistencia.sql
 --   docker exec perrones_db sh -c "mysql -uroot -t < /tmp/consistencia.sql"
 --
--- Lo ideal es que las consultas 1 a 17, 23 a 27, 30 a 33, 35 y 36 devuelvan 0 filas (las marcadas "informativo" solo muestran datos).
+-- Lo ideal es que las consultas 1 a 17, 23 a 27, 30 a 33, 35, 36 y 38 a 41 devuelvan 0 filas (las marcadas "informativo" solo muestran datos).
+-- Las revisiones 38 a 42 son del inventario y necesitan la migracion 014 (si no la aplicaste, dan error: es lo esperado).
 SET NAMES utf8mb4;
 
 SELECT '1. Ordenes PAGADA sin factura (el caso [CRITICO] de los logs)' AS revision;
@@ -288,4 +289,38 @@ FROM facturacion.cambios c
 GROUP BY c.turno_id
 ORDER BY c.turno_id DESC
 LIMIT 20;
+
+SELECT '38. Inventario: insumos cuyo stock no es la suma de sus movimientos (migracion 014)' AS revision;
+SELECT i.id, i.nombre, i.stock, COALESCE(SUM(m.cantidad), 0) AS suma_de_movimientos
+FROM inventario.insumos i
+LEFT JOIN inventario.movimientos m ON m.insumo_id = i.id
+GROUP BY i.id, i.nombre, i.stock
+HAVING ABS(i.stock - COALESCE(SUM(m.cantidad), 0)) > 0.00005;
+
+SELECT '39. Inventario: insumos cuyo ultimo movimiento no deja el stock que tiene el insumo' AS revision;
+SELECT i.id, i.nombre, i.stock, u.stock_despues AS ultimo_movimiento
+FROM inventario.insumos i
+JOIN inventario.movimientos u ON u.id = (SELECT MAX(id) FROM inventario.movimientos WHERE insumo_id = i.id)
+WHERE ABS(i.stock - u.stock_despues) > 0.00005;
+
+SELECT '40. Inventario: recetas que usan un insumo desactivado' AS revision;
+SELECT r.producto_id, r.insumo_id, i.nombre
+FROM inventario.recetas r
+JOIN inventario.insumos i ON i.id = r.insumo_id
+WHERE i.activo = 0;
+
+SELECT '41. Inventario: producciones sin sus dos movimientos (una salida y una entrada)' AS revision;
+SELECT * FROM (
+  SELECT p.id, p.creado_en,
+    (SELECT COUNT(*) FROM inventario.movimientos m WHERE m.produccion_id = p.id AND m.tipo = 'PRODUCCION_SALIDA') AS salidas,
+    (SELECT COUNT(*) FROM inventario.movimientos m WHERE m.produccion_id = p.id AND m.tipo = 'PRODUCCION_ENTRADA') AS entradas
+  FROM inventario.producciones p
+) revisadas
+WHERE salidas <> 1 OR entradas <> 1;
+
+SELECT '42. (informativo) Insumos agotados o por debajo de su minimo' AS revision;
+SELECT id, nombre, unidad, stock, minimo
+FROM inventario.insumos
+WHERE activo = 1 AND (stock <= 0 OR (minimo > 0 AND stock <= minimo))
+ORDER BY stock;
 

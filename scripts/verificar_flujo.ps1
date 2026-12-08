@@ -20,6 +20,10 @@
   La seccion del rol MESERO crea un mesero de prueba, comprueba que no puede cobrar ni entrar a caja, toma un
   pedido en una mesa libre (con dos tandas, una de otra persona) y lo cancela para dejar la mesa libre.
 
+  La seccion de inventario (14b) crea insumos de prueba ("ZZ Prueba ...") y un producto de prueba con receta,
+  prueba compras, produccion de bolsas, mermas, conteo y que un pedido descuente (y una cancelacion devuelva) los
+  insumos. Se omite si el servicio de inventario no responde (aplica la migracion 014 y levanta el servicio).
+
   La seccion de mesas usa UNA mesa libre del tablero (si no hay ninguna libre se omite).
   La seccion del panel de administracion crea y borra al final un producto y un usuario
   CAJERO de prueba, y sube y baja la cantidad de mesas (queda como estaba).
@@ -39,6 +43,7 @@ param(
   [string]$OrdenesUrl = "http://localhost:3002",
   [string]$FacturacionUrl = "http://localhost:3004",
   [string]$TurnosUrl = "http://localhost:3005",
+  [string]$InventarioUrl = "http://localhost:3006",
   [string]$ContenedorDb = "perrones_db",
   [switch]$Limpiar,
   [switch]$ResolverPedidosAbiertos
@@ -58,6 +63,7 @@ if (-not $ClaveInterna) {
 
 $script:pasan = 0
 $script:fallan = 0
+$script:inventarioProbado = $false
 $script:ordenesCreadas = @()
 $script:facturasCreadas = @()
 $script:clavesUsadas = @()
@@ -1340,6 +1346,124 @@ if ($cpId -gt 0) {
   Check "eliminar el cajero de prueba de cambios -> 200" ((Invoke-Api "DELETE" "$UsuariosUrl/usuarios/$cpId" $null $token $null).Status -eq 200)
 }
 
+Titulo "14b. Inventario: insumos, recetas, produccion y descuento al enviar el pedido"
+$invBase = Invoke-Api "GET" "$InventarioUrl/inventario/insumos" $null $token $null
+if ($invBase.Status -eq 0) {
+  Write-Host "  (el servicio de inventario no responde en $InventarioUrl: se omite esta parte. Aplica la migracion 014 y levanta el servicio)" -ForegroundColor Yellow
+} else {
+  $script:inventarioProbado = $true
+  Check "listar los insumos (ADMIN) -> 200" ($invBase.Status -eq 200) ("estado " + $invBase.Status + " " + $invBase.Text)
+  Check "sin token no se entra al inventario -> 401" ((Invoke-Api "GET" "$InventarioUrl/inventario/insumos" $null $null $null).Status -eq 401)
+  Check "descontar directo sin la clave interna -> 403" ((Invoke-Api "POST" "$InventarioUrl/inventario/consumos" @{ referencia = "PRUEBA-1"; tipo = "VENTA"; lineas = @(@{ producto_id = 1; cantidad = 1 }) } $token $null).Status -eq 403)
+  $av = Invoke-Api "GET" "$InventarioUrl/inventario/avisos" $null $token $null
+  Check "avisos de inventario -> 200 con agotados y bajos" (($av.Status -eq 200) -and ($null -ne $av.Data.agotados) -and ($null -ne $av.Data.bajos)) ("estado " + $av.Status + " " + $av.Text)
+
+  # Insumos de prueba: su nombre empieza por "ZZ Prueba" (el SQL de limpieza los borra por ese nombre)
+  $suf = [guid]::NewGuid().ToString().Substring(0, 6)
+  $nCarne = "ZZ Prueba carne $suf"
+  $nBolsa = "ZZ Prueba bolsa $suf"
+  $ic = Invoke-Api "POST" "$InventarioUrl/inventario/insumos" @{ nombre = $nCarne; unidad = "kg"; tipo = "COMPRADO"; minimo = 1 } $token $null
+  $ib = Invoke-Api "POST" "$InventarioUrl/inventario/insumos" @{ nombre = $nBolsa; unidad = "bolsa"; tipo = "PRODUCIDO"; minimo = 5 } $token $null
+  Check "crear dos insumos de prueba -> 201" (($ic.Status -eq 201) -and ($ib.Status -eq 201)) ("estados " + $ic.Status + "/" + $ib.Status + " " + $ic.Text + " " + $ib.Text)
+  Check "un nombre repetido -> 409" ((Invoke-Api "POST" "$InventarioUrl/inventario/insumos" @{ nombre = $nCarne; unidad = "kg" } $token $null).Status -eq 409)
+  Check "un insumo sin nombre -> 400" ((Invoke-Api "POST" "$InventarioUrl/inventario/insumos" @{ nombre = ""; unidad = "kg" } $token $null).Status -eq 400)
+  if (($ic.Status -eq 201) -and ($ib.Status -eq 201)) {
+    $idC = [int]$ic.Data.id
+    $idB = [int]$ib.Data.id
+    Check "un insumo nuevo empieza agotado y en cero" (($ic.Data.estado -eq "AGOTADO") -and ([decimal]$ic.Data.stock -eq 0))
+
+    # compra con costo
+    Check "una entrada con cantidad 0 -> 400" ((Invoke-Api "POST" "$InventarioUrl/inventario/entradas" @{ insumo_id = $idC; cantidad = 0; costo_total = 100 } $token $null).Status -eq 400)
+    Check "una entrada con texto en la cantidad -> 400" ((Invoke-Api "POST" "$InventarioUrl/inventario/entradas" @{ insumo_id = $idC; cantidad = "abc"; costo_total = 100 } $token $null).Status -eq 400)
+    $en = Invoke-Api "POST" "$InventarioUrl/inventario/entradas" @{ insumo_id = $idC; cantidad = 10; costo_total = 150000; nota = "Prueba automatica" } $token $null
+    Check "entrada de 10 kg por 150000 -> 201 y stock 10" (($en.Status -eq 201) -and ([decimal]$en.Data.despues -eq 10)) ("estado " + $en.Status + " " + $en.Text)
+    Check "el costo promedio queda en 15000 por kg" ([decimal]$en.Data.insumo.costo_promedio -eq 15000) ($en.Text)
+
+    # produccion: 4 kg -> 20 bolsas de 150 g
+    $pr = Invoke-Api "POST" "$InventarioUrl/inventario/producciones" @{ origen_id = $idC; cantidad_usada = 4; resultado_id = $idB; cantidad_obtenida = 20; peso_por_unidad = 0.15 } $token $null
+    Check "producir 20 bolsas con 4 kg -> 201" ($pr.Status -eq 201) ("estado " + $pr.Status + " " + $pr.Text)
+    Check "la produccion calcula la perdida (4 - 20 x 0.15 = 1 kg)" ([decimal]$pr.Data.perdida -eq 1) ($pr.Text)
+    Check "la carne baja a 6 y las bolsas suben a 20" (([decimal]$pr.Data.origen.stock -eq 6) -and ([decimal]$pr.Data.resultado.stock -eq 20)) ($pr.Text)
+    Check "cada bolsa cuesta 3000 (4 kg x 15000 / 20)" ([decimal]$pr.Data.resultado.costo_promedio -eq 3000) ($pr.Text)
+    Check "producir mas de lo que hay -> 409" ((Invoke-Api "POST" "$InventarioUrl/inventario/producciones" @{ origen_id = $idC; cantidad_usada = 100; resultado_id = $idB; cantidad_obtenida = 500 } $token $null).Status -eq 409)
+    Check "producir el mismo insumo en si mismo -> 400" ((Invoke-Api "POST" "$InventarioUrl/inventario/producciones" @{ origen_id = $idC; cantidad_usada = 1; resultado_id = $idC; cantidad_obtenida = 1 } $token $null).Status -eq 400)
+
+    # merma y conteo
+    $me = Invoke-Api "POST" "$InventarioUrl/inventario/mermas" @{ insumo_id = $idB; cantidad = 1; motivo = "Prueba automatica" } $token $null
+    Check "merma de 1 bolsa -> 201 y quedan 19" (($me.Status -eq 201) -and ([decimal]$me.Data.despues -eq 19)) ("estado " + $me.Status + " " + $me.Text)
+    Check "merma sin motivo -> 400" ((Invoke-Api "POST" "$InventarioUrl/inventario/mermas" @{ insumo_id = $idB; cantidad = 1 } $token $null).Status -eq 400)
+    Check "merma de mas de lo que hay -> 409" ((Invoke-Api "POST" "$InventarioUrl/inventario/mermas" @{ insumo_id = $idB; cantidad = 5000; motivo = "Prueba automatica" } $token $null).Status -eq 409)
+    $co = Invoke-Api "POST" "$InventarioUrl/inventario/conteos" @{ items = @(@{ insumo_id = $idB; contado = 18 }); nota = "Prueba automatica" } $token $null
+    Check "conteo fisico: se cuentan 18 y el sistema decia 19 -> 201 con diferencia -1" (($co.Status -eq 201) -and ([decimal](@($co.Data.cambios)[0].diferencia) -eq -1)) ("estado " + $co.Status + " " + $co.Text)
+    Check "un conteo con un insumo repetido -> 400" ((Invoke-Api "POST" "$InventarioUrl/inventario/conteos" @{ items = @(@{ insumo_id = $idB; contado = 1 }, @{ insumo_id = $idB; contado = 2 }) } $token $null).Status -eq 400)
+
+    # receta + pedido: el descuento ocurre al enviar el pedido a cocina
+    $pi = Invoke-Api "POST" "$ProductosUrl/productos" @{ nombre = "ZZ prueba inventario"; precio = 10000; categoria = "Extras"; descripcion = "se borra al final"; imagen = "" } $token $null
+    Check "crear un producto de prueba -> 201" ($pi.Status -eq 201) ("estado " + $pi.Status + " " + $pi.Text)
+    if ($pi.Status -eq 201) {
+      $piId = [int]$pi.Data.producto.id
+      Check "una receta con un insumo repetido -> 400" ((Invoke-Api "PUT" "$InventarioUrl/inventario/recetas/$piId" @{ ingredientes = @(@{ insumo_id = $idB; cantidad = 1 }, @{ insumo_id = $idB; cantidad = 2 }) } $token $null).Status -eq 400)
+      Check "una receta con un insumo que no existe -> 404" ((Invoke-Api "PUT" "$InventarioUrl/inventario/recetas/$piId" @{ ingredientes = @(@{ insumo_id = 99999999; cantidad = 1 }) } $token $null).Status -eq 404)
+      $rp = Invoke-Api "PUT" "$InventarioUrl/inventario/recetas/$piId" @{ ingredientes = @(@{ insumo_id = $idB; cantidad = 1 }) } $token $null
+      Check "guardar la receta (1 bolsa por producto) -> 200" ($rp.Status -eq 200) ("estado " + $rp.Status + " " + $rp.Text)
+      $rl = Invoke-Api "GET" "$InventarioUrl/inventario/recetas" $null $token $null
+      $recetaMia = @($rl.Data) | Where-Object { [int]$_.producto_id -eq $piId } | Select-Object -First 1
+      Check "la receta aparece con su costo (3000)" (($null -ne $recetaMia) -and ([decimal]$recetaMia.costo -eq 3000)) ($rl.Text)
+
+      $op = Nueva-Orden $token $piId 3
+      Check "tomar un pedido de 3 con receta -> 201 y trae avisos_inventario" (($op.Status -eq 201) -and ($null -ne $op.Data.PSObject.Properties["avisos_inventario"])) ("estado " + $op.Status + " " + $op.Text)
+      if ($op.Status -eq 201) {
+        $ordId = [int64]$op.Data.orden_id
+        $h1 = Invoke-Api "GET" "$InventarioUrl/inventario/insumos/$idB/movimientos" $null $token $null
+        Check "el pedido descuento 3 bolsas (18 -> 15)" ([decimal]$h1.Data.insumo.stock -eq 15) ($h1.Text)
+        $mov = @($h1.Data.movimientos) | Where-Object { $_.referencia -eq "ORD-$ordId-T1" } | Select-Object -First 1
+        Check "queda el movimiento del pedido con su referencia" (($null -ne $mov) -and ($mov.tipo -eq "VENTA") -and ([decimal]$mov.cantidad -eq -3)) ($h1.Text)
+
+        $t2 = Agregar-Productos $token $ordId $piId 2
+        Check "agregar una tanda de 2 -> 201" ($t2.Status -eq 201) ("estado " + $t2.Status + " " + $t2.Text)
+        $h2 = Invoke-Api "GET" "$InventarioUrl/inventario/insumos/$idB/movimientos" $null $token $null
+        Check "la tanda descuento 2 bolsas mas (15 -> 13)" ([decimal]$h2.Data.insumo.stock -eq 13) ($h2.Text)
+
+        # cancelar: lo de una tanda vieja ya salio (no vuelve); lo de la ultima tanda, si
+        $od = Obtener-Orden $token $ordId
+        $lineas = @($od.Data.detalle) | Sort-Object { [int]$_.ronda }
+        if (@($lineas).Count -eq 2) {
+          $null = Invoke-Api "POST" "$OrdenesUrl/ordenes/$ordId/cancelar-producto" @{ detalle_id = [int64]$lineas[0].id; motivo = "Prueba automatica (verificar_flujo)" } $token $null
+          $h3 = Invoke-Api "GET" "$InventarioUrl/inventario/insumos/$idB/movimientos" $null $token $null
+          Check "cancelar un producto de la primera tanda NO devuelve (ya salio de cocina)" ([decimal]$h3.Data.insumo.stock -eq 13) ($h3.Text)
+          $null = Invoke-Api "POST" "$OrdenesUrl/ordenes/$ordId/cancelar-producto" @{ detalle_id = [int64]$lineas[1].id; motivo = "Prueba automatica (verificar_flujo)" } $token $null
+          $h4 = Invoke-Api "GET" "$InventarioUrl/inventario/insumos/$idB/movimientos" $null $token $null
+          Check "cancelar el de la ultima tanda, aun en preparacion, devuelve 2 bolsas (13 -> 15)" ([decimal]$h4.Data.insumo.stock -eq 15) ($h4.Text)
+        } else {
+          $null = Cambiar-Estado $token $ordId "CANCELADA"
+        }
+
+        # un pedido de una sola tanda cancelado en preparacion devuelve todo
+        $o2 = Nueva-Orden $token $piId 4
+        if ($o2.Status -eq 201) {
+          $h5 = Invoke-Api "GET" "$InventarioUrl/inventario/insumos/$idB/movimientos" $null $token $null
+          Check "otro pedido de 4 descuenta (15 -> 11)" ([decimal]$h5.Data.insumo.stock -eq 11) ($h5.Text)
+          $cc = Cambiar-Estado $token ([int64]$o2.Data.orden_id) "CANCELADA"
+          Check "cancelar el pedido completo en preparacion -> 200" ($cc.Status -eq 200) ("estado " + $cc.Status + " " + $cc.Text)
+          $h6 = Invoke-Api "GET" "$InventarioUrl/inventario/insumos/$idB/movimientos" $null $token $null
+          Check "y devuelve sus 4 bolsas (11 -> 15)" ([decimal]$h6.Data.insumo.stock -eq 15) ($h6.Text)
+        }
+
+        # coherencia: el stock siempre es la suma de sus movimientos
+        $hf = Invoke-Api "GET" "$InventarioUrl/inventario/insumos/$idB/movimientos?limite=500" $null $token $null
+        $suma = [decimal]0
+        foreach ($mv in @($hf.Data.movimientos)) { $suma += [decimal]$mv.cantidad }
+        Check "el stock de las bolsas es la suma de sus movimientos" ($suma -eq [decimal]$hf.Data.insumo.stock) ("suma $suma, stock " + $hf.Data.insumo.stock)
+      }
+
+      # limpieza: se quita la receta, el producto y los insumos de prueba dejan de verse
+      $null = Invoke-Api "PUT" "$InventarioUrl/inventario/recetas/$piId" @{ ingredientes = @() } $token $null
+      $null = Invoke-Api "DELETE" "$ProductosUrl/productos/$piId" $null $token $null
+    }
+    Check "desactivar los insumos de prueba -> 200" (((Invoke-Api "PATCH" "$InventarioUrl/inventario/insumos/$idB" @{ activo = $false } $token $null).Status -eq 200) -and ((Invoke-Api "PATCH" "$InventarioUrl/inventario/insumos/$idC" @{ activo = $false } $token $null).Status -eq 200))
+  }
+}
+
 Titulo "14. Coherencia de TODOS los datos (ordenes vs facturas)"
 $ordenes = @((Invoke-Api "GET" "$OrdenesUrl/ordenes" $null $token $null).Data)
 $facturas = @((Invoke-Api "GET" "$FacturacionUrl/facturas" $null $token $null).Data)
@@ -1396,6 +1520,14 @@ if ($idsO) { $sql += "DELETE FROM ordenes.detalle_orden WHERE orden_id IN ($idsO
 if ($idsO) { $sql += "DELETE FROM ordenes.ordenes WHERE id IN ($idsO);" }
 if ($idsT) { $sql += "DELETE FROM turnos.turnos WHERE id IN ($idsT);" }
 $sql += "DELETE FROM usuarios.intentos_login WHERE correo LIKE '%.sesion.prueba@perrones.local';"
+if ($script:inventarioProbado) {
+  # Insumos de prueba del inventario (nombre "ZZ Prueba ...") con todo lo que cuelga de ellos
+  $sql += "DELETE FROM inventario.consumos WHERE referencia IN (SELECT referencia FROM inventario.movimientos WHERE referencia IS NOT NULL AND insumo_id IN (SELECT id FROM inventario.insumos WHERE nombre LIKE 'ZZ Prueba%'));"
+  $sql += "DELETE FROM inventario.recetas WHERE insumo_id IN (SELECT id FROM inventario.insumos WHERE nombre LIKE 'ZZ Prueba%');"
+  $sql += "DELETE FROM inventario.movimientos WHERE insumo_id IN (SELECT id FROM inventario.insumos WHERE nombre LIKE 'ZZ Prueba%');"
+  $sql += "DELETE FROM inventario.producciones WHERE insumo_origen_id IN (SELECT id FROM inventario.insumos WHERE nombre LIKE 'ZZ Prueba%') OR insumo_resultado_id IN (SELECT id FROM inventario.insumos WHERE nombre LIKE 'ZZ Prueba%');"
+  $sql += "DELETE FROM inventario.insumos WHERE nombre LIKE 'ZZ Prueba%';"
+}
 $rutaSql = Join-Path $PSScriptRoot "limpiar_pruebas.sql"
 [System.IO.File]::WriteAllLines($rutaSql, $sql, (New-Object System.Text.UTF8Encoding($false)))
 Write-Host ""

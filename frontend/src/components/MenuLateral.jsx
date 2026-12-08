@@ -1,7 +1,8 @@
 import { useState, useEffect } from "react";
-import { Menu, X, LogOut, Wallet, LockOpen, Lock, Receipt } from "lucide-react";
+import { Menu, X, LogOut, Wallet, LockOpen, Lock, Receipt, Boxes } from "lucide-react";
 import ItemMenu from "./ItemMenu";
 import { listarSolicitudes, obtenerPorEntregar } from "../API/facturacionApi";
+import { obtenerAvisosInventario } from "../API/inventarioApi";
 import { SECCIONES_ADMIN } from "./admin/secciones";
 import { useTurno } from "../context/TurnoContext";
 import { etiquetaDeRol } from "../utils/rol";
@@ -14,6 +15,8 @@ function MenuLateral({ usuario, esAdmin, esMesero = false, onLogout }) {
   // Avisos: el ADMIN ve cuántas solicitudes esperan su respuesta; el cajero, cuántas devoluciones
   // aprobadas faltan por entregar al cliente (de cualquier turno: el dinero está apartado en la caja)
   const [avisos, setAvisos] = useState({ pendientes: 0, porDevolver: 0 });
+  // Cuántos insumos están agotados o bajos (también lo ven cajero y admin)
+  const [insumosEnAlerta, setInsumosEnAlerta] = useState(0);
 
   useEffect(() => {
     // El mesero no tiene avisos de caja
@@ -31,6 +34,12 @@ function MenuLateral({ usuario, esAdmin, esMesero = false, onLogout }) {
       } catch {
         // sin conexión: simplemente no se muestra el aviso
       }
+      try {
+        const { agotados, bajos } = await obtenerAvisosInventario();
+        if (activo) setInsumosEnAlerta(agotados + bajos);
+      } catch {
+        // el inventario es un extra: si no responde, no se muestra el aviso
+      }
     };
     const primera = setTimeout(consultar, 0);
     const temporizador = setInterval(consultar, 30000);
@@ -41,7 +50,7 @@ function MenuLateral({ usuario, esAdmin, esMesero = false, onLogout }) {
     };
   }, [esAdmin, esMesero, abierto]);
 
-  const totalAvisos = avisos.pendientes + avisos.porDevolver;
+  const totalAvisos = avisos.pendientes + avisos.porDevolver + insumosEnAlerta;
 
   // Escape cierra el panel
   useEffect(() => {
@@ -125,6 +134,14 @@ function MenuLateral({ usuario, esAdmin, esMesero = false, onLogout }) {
                   to="/turno"
                   onClick={cerrarMenu}
                   insignia={avisos.porDevolver}
+                />
+                <ItemMenu
+                  icono={Boxes}
+                  titulo="Inventario"
+                  detalle="Insumos, compras, producción y recetas"
+                  to="/inventario"
+                  onClick={cerrarMenu}
+                  insignia={insumosEnAlerta}
                 />
               </div>
               )}

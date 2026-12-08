@@ -13,6 +13,7 @@ import PasarelaPago from "./components/PasarelaPago";
 import Entregas from "./components/Entregas";
 import Turno from "./components/Turno";
 import Gastos from "./components/Gastos";
+import Inventario from "./components/inventario/Inventario";
 import IndicadorTurno from "./components/IndicadorTurno";
 import Admin from "./components/admin/Admin";
 import MenuLateral from "./components/MenuLateral";
@@ -140,6 +141,7 @@ function App() {
               {!esMesero && <Route path="/entregas" element={<Entregas />} />}
               {!esMesero && <Route path="/turno" element={<Turno />} />}
               {!esMesero && <Route path="/gastos" element={<Gastos />} />}
+              {!esMesero && <Route path="/inventario" element={<Inventario />} />}
               {esAdmin && <Route path="/admin/*" element={<Admin />} />}
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>

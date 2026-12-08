@@ -56,9 +56,10 @@ const MAX_MESAS_CONFIGURABLES = 99;
 
 // Error con un código HTTP asociado, para responder de forma clara
 class ErrorDeServicio extends Error {
-  constructor(status, mensaje) {
+  constructor(status, mensaje, codigo) {
     super(mensaje);
     this.status = status;
+    this.codigo = codigo;
   }
 }
 
@@ -112,6 +113,52 @@ async function obtenerProducto(id, authorization) {
   return respuesta.data;
 }
 
+// ¿Hay algún turno de caja abierto? Se lo pregunta al servicio de turnos (con la clave interna,
+// porque el token de un mesero no entra a las rutas de caja). Si no se puede saber, se avisa:
+// mejor no tomar pedidos que tomarlos sin que nadie pueda cobrarlos.
+async function hayTurnoAbierto(authorization) {
+  const url = process.env.TURNOS_URL;
+  const clave = process.env.INTERNAL_KEY;
+
+  if (!url || !clave) {
+    throw new ErrorDeServicio(
+      503,
+      "El servidor no está configurado para verificar el turno de caja",
+    );
+  }
+
+  try {
+    const respuesta = await axios.get(`${url}/turnos/hay-abierto`, {
+      headers: { Authorization: authorization, "X-Clave-Interna": clave },
+      timeout: 5000,
+    });
+    return respuesta.data?.abierto === true;
+  } catch (error) {
+    if (error.response?.status === 401) {
+      throw new ErrorDeServicio(401, "La sesión expiró, inicia sesión de nuevo");
+    }
+    console.error("No se pudo consultar los turnos abiertos:", error.message);
+    throw new ErrorDeServicio(
+      503,
+      "No se pudo verificar si hay un turno de caja abierto, intenta de nuevo",
+    );
+  }
+}
+
+// El mesero solo toma pedidos mientras alguien tiene la caja abierta (si no, nadie podría cobrarlos).
+// Con el cajero y el administrador esto no cambia: ellos mismos abren su turno cuando van a cobrar.
+async function exigirTurnoSiEsMesero(req) {
+  if (req.usuario.rol !== "MESERO") return;
+
+  if (!(await hayTurnoAbierto(req.headers.authorization))) {
+    throw new ErrorDeServicio(
+      409,
+      "No hay un turno de caja abierto: la cajera debe abrir su turno antes de tomar pedidos",
+      "SIN_TURNO",
+    );
+  }
+}
+
 function idValido(valor) {
   const id = aEntero(valor);
   return id > 0 ? id : null;
@@ -158,10 +205,40 @@ function validarLineas(productos) {
       );
     }
 
-    lineas.push({ producto_id, cantidad });
+    lineas.push({ producto_id, cantidad, sin: validarSin(item.sin) });
   }
 
   return lineas;
+}
+
+// Lo que el cliente NO quiere en el producto ("Sin cebolla"): una lista corta de textos cortos.
+// Sin notas devuelve null. Se limpia (sin espacios de más ni repetidos) y se rechaza lo absurdo.
+const MAX_NOTAS = 12;
+const MAX_LARGO_NOTA = 40;
+
+function validarSin(valor) {
+  if (valor === undefined || valor === null) return null;
+
+  if (!Array.isArray(valor) || valor.length > MAX_NOTAS) {
+    throw new ErrorDeServicio(400, "Las notas del producto no son válidas");
+  }
+
+  const limpias = [];
+
+  for (const nota of valor) {
+    const texto =
+      typeof nota === "string" ? nota.replace(/[\u0000-\u001f\u007f]/g, " ").trim() : "";
+
+    if (texto.length < 1 || texto.length > MAX_LARGO_NOTA) {
+      throw new ErrorDeServicio(
+        400,
+        `Cada nota del producto debe tener entre 1 y ${MAX_LARGO_NOTA} caracteres`,
+      );
+    }
+    if (!limpias.includes(texto)) limpias.push(texto);
+  }
+
+  return limpias.length > 0 ? limpias : null;
 }
 
 // Busca los productos en el MS Productos (una consulta por producto distinto)
@@ -209,6 +286,7 @@ async function armarDetalle(lineas, authorization) {
       precio_unitario: precioCentavos / 100,
       cantidad: linea.cantidad,
       subtotal: subtotalLinea / 100,
+      sin: linea.sin,
     });
   }
 
@@ -240,6 +318,21 @@ function aMesa(fila) {
       : null,
   };
 }
+
+// =========================================
+// Turno de caja (para que la pantalla del mesero avise antes de intentar)
+// =========================================
+router.get("/turno-abierto", async (req, res) => {
+  try {
+    res.json({ abierto: await hayTurnoAbierto(req.headers.authorization) });
+  } catch (error) {
+    if (error instanceof ErrorDeServicio) {
+      return res.status(error.status).json({ error: error.message });
+    }
+    console.error(error);
+    res.status(500).json({ error: "Error al consultar el turno de caja" });
+  }
+});
 
 // =========================================
 // Mesas
@@ -553,6 +646,8 @@ router.post("/ordenes", async (req, res) => {
       );
     }
 
+    await exigirTurnoSiEsMesero(req);
+
     if (mesa !== null) {
       const fila = await ordenesModel.getMesa(mesa);
 
@@ -616,7 +711,7 @@ router.post("/ordenes", async (req, res) => {
     });
   } catch (error) {
     if (error instanceof ErrorDeServicio) {
-      return res.status(error.status).json({ error: error.message });
+      return res.status(error.status).json({ error: error.message, codigo: error.codigo });
     }
 
     console.error(error);
@@ -637,6 +732,8 @@ router.post("/ordenes/:id/productos", async (req, res) => {
     }
 
     const lineas = validarLineas((req.body || {}).productos);
+
+    await exigirTurnoSiEsMesero(req);
 
     const { detalleOrden } = await armarDetalle(
       lineas,
@@ -676,7 +773,7 @@ router.post("/ordenes/:id/productos", async (req, res) => {
     });
   } catch (error) {
     if (error instanceof ErrorDeServicio) {
-      return res.status(error.status).json({ error: error.message });
+      return res.status(error.status).json({ error: error.message, codigo: error.codigo });
     }
 
     console.error(error);

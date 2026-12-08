@@ -205,6 +205,7 @@ async function createOrdenConDetalle(
       d.subtotal,
       1,
       tomadoPorNombre,
+      d.sin && d.sin.length > 0 ? JSON.stringify(d.sin) : null,
     ]);
 
     await conexion.query(
@@ -217,7 +218,8 @@ async function createOrdenConDetalle(
             cantidad,
             subtotal,
             ronda,
-            tomado_por_nombre
+            tomado_por_nombre,
+            sin
         )
         VALUES ?
       `,
@@ -278,6 +280,7 @@ async function agregarProductos(orden_id, detalles, tomadoPorNombre = null) {
       d.subtotal,
       ronda,
       tomadoPorNombre,
+      d.sin && d.sin.length > 0 ? JSON.stringify(d.sin) : null,
     ]);
 
     await conexion.query(
@@ -290,7 +293,8 @@ async function agregarProductos(orden_id, detalles, tomadoPorNombre = null) {
             cantidad,
             subtotal,
             ronda,
-            tomado_por_nombre
+            tomado_por_nombre,
+            sin
         )
         VALUES ?
       `,
@@ -337,6 +341,17 @@ async function agregarProductos(orden_id, detalles, tomadoPorNombre = null) {
 // =========================================
 // Obtener detalle de una orden
 // =========================================
+// Lo que el cliente no quiere en un producto se guarda como texto JSON; aquí vuelve a ser una lista
+function leerSin(valor) {
+  if (!valor) return [];
+  try {
+    const lista = typeof valor === "string" ? JSON.parse(valor) : valor;
+    return Array.isArray(lista) ? lista.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
 async function getDetalleOrden(orden_id) {
   const result = await conection.query(
     `
@@ -347,7 +362,7 @@ async function getDetalleOrden(orden_id) {
     [orden_id],
   );
 
-  return result[0];
+  return result[0].map((fila) => ({ ...fila, sin: leerSin(fila.sin) }));
 }
 
 // =========================================

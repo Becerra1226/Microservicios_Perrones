@@ -79,6 +79,8 @@ services:
       TZ: America/Bogota
       JWT_SECRET: ${JWT_SECRET:?Falta JWT_SECRET, copia .env.example a .env y completa el valor}
       PRODUCTOS_URL: http://productos:3001
+      # Ordenes le pregunta a turnos si hay un turno abierto antes de dejar que un mesero tome pedidos
+      TURNOS_URL: http://turnos:3005
       # Clave compartida con facturacion: sin ella ordenes rechaza marcar pagos, anular o cambiar productos
       INTERNAL_KEY: ${INTERNAL_KEY:?Falta INTERNAL_KEY, agregala al .env (mira .env.example)}
     depends_on:
@@ -105,6 +107,8 @@ services:
       FACTURACION_URL: http://facturacion:3004
       # Tambien consulta a Ordenes (por HTTP, al cerrar) para no dejar cerrar con pedidos abiertos
       ORDENES_URL: http://ordenes:3002
+      # Ordenes le pregunta si hay un turno abierto (para los meseros) y lo hace con la clave interna
+      INTERNAL_KEY: ${INTERNAL_KEY:?Falta INTERNAL_KEY, agregala al .env (mira .env.example)}
     depends_on:
       - mysql-server
 

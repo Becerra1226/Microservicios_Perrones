@@ -16,6 +16,7 @@ CREATE TABLE `detalle_orden` (
   `subtotal` decimal(10,2) NOT NULL,
   `ronda` smallint(5) unsigned NOT NULL DEFAULT 1,
   `tomado_por_nombre` varchar(100) DEFAULT NULL,
+  `sin` varchar(500) DEFAULT NULL,
   PRIMARY KEY (`id`),
   KEY `orden_id` (`orden_id`),
   CONSTRAINT `detalle_orden_ibfk_1` FOREIGN KEY (`orden_id`) REFERENCES `ordenes` (`id`) ON DELETE CASCADE

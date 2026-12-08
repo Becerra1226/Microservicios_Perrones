@@ -46,6 +46,15 @@ async function getTurnoAbierto(usuario_id) {
   return filas[0] || null;
 }
 
+// Cuántos turnos de caja hay abiertos ahora (de cualquier cajero). Lo usa ordenes para no dejar
+// que un mesero tome pedidos si nadie tiene la caja abierta.
+async function contarTurnosAbiertos() {
+  const [filas] = await conection.query(
+    "SELECT COUNT(*) AS cantidad FROM turnos WHERE estado = 'ABIERTO'",
+  );
+  return Number(filas[0].cantidad);
+}
+
 async function getTurnoById(id) {
   const [filas] = await conection.query(
     `SELECT ${COLUMNAS} FROM turnos WHERE id = ?`,
@@ -269,6 +278,7 @@ async function borrarBorrador(turno_id) {
 }
 
 module.exports = {
+  contarTurnosAbiertos,
   agregarGasto,
   getGastos,
   borrarGasto,

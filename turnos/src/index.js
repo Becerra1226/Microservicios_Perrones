@@ -4,6 +4,7 @@ const express = require("express");
 const morgan = require("morgan");
 const cors = require("cors");
 const turnosController = require("./controllers/turnosController");
+const internoController = require("./controllers/internoController");
 const { requireAuth, requireRol } = require("./middlewares/auth");
 const { getSecret } = require("./utils/jwt");
 
@@ -21,6 +22,8 @@ app.use(cors());
 app.use(morgan("dev"));
 app.use(express.json());
 app.use(requireAuth());
+// Consultas de otros servicios (con clave interna): van antes de la barrera de rol
+app.use(internoController);
 // Cobros, facturas, solicitudes y turnos son de caja: el MESERO (que solo toma pedidos) no entra
 app.use(requireRol("ADMIN", "CAJERO"));
 

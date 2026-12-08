@@ -1,8 +1,10 @@
+import { Printer } from "lucide-react";
 import DiferenciaCaja from "./DiferenciaCaja";
 import { DENOMINACIONES } from "../utils/denominaciones";
 import { TEXTOS_COMPROBANTES } from "../utils/comprobantes";
 import { TEXTOS_VALOR_DATAFONO } from "../utils/metodosPago";
 import { formatoPesos } from "../utils/formato";
+import { imprimirCierre } from "../utils/cierreTicket";
 
 const hora = (fecha) =>
   new Date(fecha).toLocaleString("es-CO", {
@@ -54,6 +56,15 @@ function ResumenCierre({ turno, destacarFondo = false }) {
 
   return (
     <div className="space-y-4">
+      <button
+        type="button"
+        onClick={() => imprimirCierre(turno)}
+        className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+      >
+        <Printer className="h-4 w-4" />
+        Imprimir cierre
+      </button>
+
       {destacarFondo && hayFondo && (
         <div className="rounded-xl bg-slate-900 p-4 text-center text-white">
           <p className="text-xs font-semibold uppercase tracking-wide text-slate-300">

@@ -182,6 +182,8 @@ Las **cancelaciones no están en el cierre** (no cambian la caja y lo llenarían
 
 Al terminar aparece el resumen del cierre, resaltando cuánto queda en la caja para el siguiente turno. Una diferencia en cualquier cuadre **no bloquea** el cierre: queda registrada para quien revise.
 
+**Imprimir el cierre.** El resumen del cierre (el que sale al cerrar el turno y el de un turno cerrado en el historial, del cajero o del administrador) tiene el botón **"Imprimir cierre"**. Sale en rollo de **80 mm**, igual que la comanda (también se puede guardar como PDF desde la ventana de impresión), con: quién cerró y cuándo, apertura, ventas por método y total, cuadre del efectivo (esperado, contado y si sobra o falta), lo que se dejó y se retiró, datáfono contra lo cobrado con tarjeta, comprobantes de transferencia, gastos y devoluciones (estas dos últimas porque mueven el efectivo esperado). No lleva líneas de firma. Se arma con la foto guardada del cierre: no consulta nada al servidor y los turnos antiguos (sin datáfono, gastos o devoluciones) salen sin esas secciones.
+
 **No se puede cerrar el turno mientras haya pedidos abiertos** (de cualquier cajero): mesas ocupadas, pedidos sin cobrar o cobrados que aún no se entregan, incluidos los de venta sin número. El formulario los lista arriba y deja resolverlos ahí mismo (marcar entregado, o cancelar con motivo si no se cobró); mientras haya alguno, el botón "Cerrar turno" queda bloqueado. Lo que se devolvió a clientes durante el turno ya viene descontado del efectivo esperado (devoluciones en efectivo) y del total que debe marcar el datáfono (devoluciones por tarjeta).
 
 ### 7. Administración (solo ADMIN)
@@ -541,7 +543,7 @@ Notas para quien programe:
 * Deshacer el pago de una cuenta ya cerrada falla si otra orden ya ocupó la mesa.
 * Los comprobantes de transferencia guardan solo el valor, no la foto.
 * Pendiente de decidir: el resto de la matriz de permisos del cajero.
-* Ideas a futuro: retiros e ingresos de efectivo durante el turno, imprimir o exportar el cierre, comandas e impresión de tickets, inventario, nota crédito electrónica, subir imágenes de productos (hoy solo enlace), editar el nombre de cada mesa y factura electrónica ante la DIAN.
+* Ideas a futuro: retiros e ingresos de efectivo durante el turno, firma o sello en el ticket de cierre, inventario, nota crédito electrónica, subir imágenes de productos (hoy solo enlace), editar el nombre de cada mesa y factura electrónica ante la DIAN.
 
 ---
 

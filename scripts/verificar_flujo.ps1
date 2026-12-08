@@ -1349,7 +1349,7 @@ if ($cpId -gt 0) {
 Titulo "14b. Inventario: insumos, recetas, produccion y descuento al enviar el pedido"
 $invBase = Invoke-Api "GET" "$InventarioUrl/inventario/insumos" $null $token $null
 if ($invBase.Status -eq 0) {
-  Write-Host "  (el servicio de inventario no responde en $InventarioUrl: se omite esta parte. Aplica la migracion 014 y levanta el servicio)" -ForegroundColor Yellow
+  Write-Host "  (el servicio de inventario no responde en ${InventarioUrl}: se omite esta parte. Aplica la migracion 014 y levanta el servicio)" -ForegroundColor Yellow
 } else {
   $script:inventarioProbado = $true
   Check "listar los insumos (ADMIN) -> 200" ($invBase.Status -eq 200) ("estado " + $invBase.Status + " " + $invBase.Text)

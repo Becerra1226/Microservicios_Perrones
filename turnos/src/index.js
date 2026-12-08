@@ -4,7 +4,7 @@ const express = require("express");
 const morgan = require("morgan");
 const cors = require("cors");
 const turnosController = require("./controllers/turnosController");
-const { requireAuth } = require("./middlewares/auth");
+const { requireAuth, requireRol } = require("./middlewares/auth");
 const { getSecret } = require("./utils/jwt");
 
 // Si falta JWT_SECRET, el servicio no arranca y lo dice claramente
@@ -21,6 +21,8 @@ app.use(cors());
 app.use(morgan("dev"));
 app.use(express.json());
 app.use(requireAuth());
+// Cobros, facturas, solicitudes y turnos son de caja: el MESERO (que solo toma pedidos) no entra
+app.use(requireRol("ADMIN", "CAJERO"));
 
 app.use(turnosController);
 

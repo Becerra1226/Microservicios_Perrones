@@ -46,7 +46,7 @@ function respuestaBloqueado(res, segundos) {
 const REGEX_CORREO = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const REGEX_PASSWORD = /^(?=.*[A-Z])(?=.*[a-z])(?=.*\d)(?=.*[@$!%*?&]).{8,}$/;
 const MENSAJE_PASSWORD = 'La contraseña debe tener mínimo 8 caracteres, una mayúscula, una minúscula, un número y un carácter especial.';
-const ROLES_VALIDOS = ['ADMIN', 'CAJERO'];
+const ROLES_VALIDOS = ['ADMIN', 'CAJERO', 'MESERO'];
 
 //=======================================
 // obtener todos los usuarios

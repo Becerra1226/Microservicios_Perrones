@@ -91,7 +91,7 @@ async function getOrdenById(id) {
 const SELECT_MESAS = `
         SELECT m.numero, m.nombre, m.activa,
                o.id AS orden_id, o.codigo, o.estado, o.estado_pago,
-               o.paga_al_final, o.subtotal, o.total, o.fecha_creacion,
+               o.paga_al_final, o.subtotal, o.total, o.fecha_creacion, o.tomado_por_nombre,
                (SELECT MAX(d.ronda) FROM detalle_orden d WHERE d.orden_id = o.id) AS rondas
         FROM mesas m
         LEFT JOIN ordenes o ON o.mesa_activa = m.numero
@@ -165,7 +165,7 @@ async function createOrdenConDetalle(
   subtotal,
   total,
   detalles,
-  { mesa = null, pagaAlFinal = false } = {},
+  { mesa = null, pagaAlFinal = false, tomadoPor = null, tomadoPorNombre = null } = {},
 ) {
   const conexion = await conection.getConnection();
 
@@ -177,10 +177,10 @@ async function createOrdenConDetalle(
     try {
       [orden] = await conexion.query(
         `
-        INSERT INTO ordenes (codigo, subtotal, total, estado, estado_pago, mesa, paga_al_final)
-        VALUES (?, ?, ?, 'PENDIENTE', 'PENDIENTE', ?, ?)
+        INSERT INTO ordenes (codigo, subtotal, total, estado, estado_pago, mesa, paga_al_final, tomado_por, tomado_por_nombre)
+        VALUES (?, ?, ?, 'PENDIENTE', 'PENDIENTE', ?, ?, ?, ?)
       `,
-        [`TMP-${randomUUID()}`, subtotal, total, mesa, pagaAlFinal ? 1 : 0],
+        [`TMP-${randomUUID()}`, subtotal, total, mesa, pagaAlFinal ? 1 : 0, tomadoPor, tomadoPorNombre],
       );
     } catch (error) {
       // El código temporal es único, así que un duplicado solo puede ser la mesa
@@ -204,6 +204,7 @@ async function createOrdenConDetalle(
       d.cantidad,
       d.subtotal,
       1,
+      tomadoPorNombre,
     ]);
 
     await conexion.query(
@@ -215,7 +216,8 @@ async function createOrdenConDetalle(
             precio_unitario,
             cantidad,
             subtotal,
-            ronda
+            ronda,
+            tomado_por_nombre
         )
         VALUES ?
       `,
@@ -244,7 +246,7 @@ async function createOrdenConDetalle(
 // tiempo quedan en fila, y un cobro simultáneo (que también necesita esa fila) espera
 // a que termine. Solo se puede agregar si la orden no está pagada ni cancelada.
 // Si estaba LISTA o ENTREGADA vuelve a PENDIENTE: cocina tiene algo nuevo que preparar.
-async function agregarProductos(orden_id, detalles) {
+async function agregarProductos(orden_id, detalles, tomadoPorNombre = null) {
   const conexion = await conection.getConnection();
 
   try {
@@ -275,6 +277,7 @@ async function agregarProductos(orden_id, detalles) {
       d.cantidad,
       d.subtotal,
       ronda,
+      tomadoPorNombre,
     ]);
 
     await conexion.query(
@@ -286,7 +289,8 @@ async function agregarProductos(orden_id, detalles) {
             precio_unitario,
             cantidad,
             subtotal,
-            ronda
+            ronda,
+            tomado_por_nombre
         )
         VALUES ?
       `,

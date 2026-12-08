@@ -15,6 +15,7 @@ CREATE TABLE `detalle_orden` (
   `cantidad` int(11) NOT NULL,
   `subtotal` decimal(10,2) NOT NULL,
   `ronda` smallint(5) unsigned NOT NULL DEFAULT 1,
+  `tomado_por_nombre` varchar(100) DEFAULT NULL,
   PRIMARY KEY (`id`),
   KEY `orden_id` (`orden_id`),
   CONSTRAINT `detalle_orden_ibfk_1` FOREIGN KEY (`orden_id`) REFERENCES `ordenes` (`id`) ON DELETE CASCADE
@@ -43,6 +44,8 @@ CREATE TABLE `ordenes` (
   `fecha_creacion` timestamp NOT NULL DEFAULT current_timestamp(),
   `mesa` tinyint(3) unsigned DEFAULT NULL,
   `paga_al_final` tinyint(1) NOT NULL DEFAULT 0,
+  `tomado_por` bigint(20) DEFAULT NULL,
+  `tomado_por_nombre` varchar(100) DEFAULT NULL,
   `mesa_activa` tinyint(3) unsigned GENERATED ALWAYS AS (case when `mesa` is not null and `estado` <> 'CANCELADA' and not (`estado` = 'ENTREGADA' and `estado_pago` = 'PAGADA') then `mesa` else NULL end) STORED,
   PRIMARY KEY (`id`),
   UNIQUE KEY `codigo` (`codigo`),

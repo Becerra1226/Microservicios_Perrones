@@ -4,6 +4,9 @@ const axios = require("axios");
 const ordenesModel = require("../models/ordenesModel");
 const { requireRol, requireServicio } = require("../middlewares/auth");
 
+// Lo de caja (listas de pedidos para cobrar y cerrar turno) no es del MESERO: este solo toma pedidos
+const soloCaja = requireRol("ADMIN", "CAJERO");
+
 // Estado de servicio de la orden y estado de cobro son independientes
 const ESTADOS = ["PENDIENTE", "LISTA", "ENTREGADA", "CANCELADA"];
 const ESTADOS_PAGO = ["PENDIENTE", "PAGADA"];
@@ -231,6 +234,7 @@ function aMesa(fila) {
           subtotal: Number(fila.subtotal),
           total: Number(fila.total),
           fecha_creacion: fila.fecha_creacion,
+          tomado_por_nombre: fila.tomado_por_nombre ?? null,
           rondas: Number(fila.rondas) || 1,
         }
       : null,
@@ -327,7 +331,7 @@ router.get("/mesas/:numero", async (req, res) => {
 // =========================================
 // Órdenes
 // =========================================
-router.get("/ordenes", async (req, res) => {
+router.get("/ordenes", soloCaja, async (req, res) => {
   try {
     const { estado, estado_pago, mesa } = req.query;
 
@@ -377,7 +381,7 @@ router.get("/ordenes", async (req, res) => {
 });
 
 // Pedidos abiertos (por preparar, entregar o cobrar): con ellos no se puede cerrar un turno
-router.get("/ordenes/abiertas", async (req, res) => {
+router.get("/ordenes/abiertas", soloCaja, async (req, res) => {
   try {
     res.json(await ordenesModel.getAbiertas());
   } catch (error) {
@@ -409,7 +413,7 @@ const formatoCancelacion = (c) => ({
 // Cancelaciones de un cajero entre dos momentos: la ventana de su turno (las pide el MS Turnos).
 // GET /cancelaciones/turno?desde=<fecha ISO>&hasta=<fecha ISO>&usuario_id=
 // Un cajero solo ve las suyas; el ADMIN indica de quién con usuario_id (sin él, las suyas).
-router.get("/cancelaciones/turno", async (req, res) => {
+router.get("/cancelaciones/turno", soloCaja, async (req, res) => {
   try {
     const desde = new Date(req.query.desde);
     const hasta = new Date(req.query.hasta);
@@ -541,6 +545,14 @@ router.post("/ordenes", async (req, res) => {
       throw new ErrorDeServicio(400, "Una cuenta abierta necesita una mesa");
     }
 
+    // El mesero no cobra: solo toma pedidos de mesa que se pagan al final (los cobra el cajero)
+    if (req.usuario.rol === "MESERO" && !(mesa !== null && pagaAlFinal)) {
+      throw new ErrorDeServicio(
+        403,
+        "El mesero solo toma pedidos de mesa para pagar al final; el cobro lo hace el cajero",
+      );
+    }
+
     if (mesa !== null) {
       const fila = await ordenesModel.getMesa(mesa);
 
@@ -575,7 +587,12 @@ router.post("/ordenes", async (req, res) => {
         subtotalGeneral,
         subtotalGeneral,
         detalleOrden,
-        { mesa, pagaAlFinal },
+        {
+          mesa,
+          pagaAlFinal,
+          tomadoPor: Number(req.usuario.sub) || null,
+          tomadoPorNombre: nombreDe(req.usuario).slice(0, 100),
+        },
       );
     } catch (error) {
       // Otra persona tomó la mesa justo antes (lo detecta el índice único)
@@ -628,7 +645,7 @@ router.post("/ordenes/:id/productos", async (req, res) => {
 
     let resultado;
     try {
-      resultado = await ordenesModel.agregarProductos(id, detalleOrden);
+      resultado = await ordenesModel.agregarProductos(id, detalleOrden, nombreDe(req.usuario).slice(0, 100));
     } catch (error) {
       if (error instanceof ordenesModel.OrdenNoModificableError) {
         if (error.motivo === "NO_ENCONTRADA") {

@@ -12,7 +12,7 @@ CREATE TABLE `usuarios` (
   `correo` varchar(150) NOT NULL,
   `telefono` varchar(20) DEFAULT NULL,
   `password` varchar(255) NOT NULL,
-  `rol` enum('ADMIN','CAJERO') NOT NULL DEFAULT 'CAJERO',
+  `rol` enum('ADMIN','CAJERO','MESERO') NOT NULL DEFAULT 'CAJERO',
   `fecha_creacion` timestamp NOT NULL DEFAULT current_timestamp(),
   PRIMARY KEY (`id`),
   UNIQUE KEY `correo` (`correo`)

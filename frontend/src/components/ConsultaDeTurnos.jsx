@@ -112,8 +112,6 @@ function ConsultaDeTurnos({ esAdmin = false, puedeCorregir = false }) {
   }, [rango, esAdmin, cajeroId, recarga]);
 
   const { cargando, error, turnos, ventas } = estado;
-  const cerrados = turnos.filter((t) => t.estado === "CERRADO");
-  const diferencia = cerrados.reduce((suma, t) => suma + Number(t.diferencia || 0), 0);
   const columnas = esAdmin ? 6 : 5;
 
   return (
@@ -157,7 +155,7 @@ function ConsultaDeTurnos({ esAdmin = false, puedeCorregir = false }) {
 
       {!cargando && !error && ventas && (
         <>
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
             <div className="rounded-xl border border-slate-200 bg-white p-4">
               <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Turnos</p>
               <p className="mt-1 text-2xl font-black">{turnos.length}</p>
@@ -169,12 +167,6 @@ function ConsultaDeTurnos({ esAdmin = false, puedeCorregir = false }) {
             <div className="rounded-xl border border-slate-200 bg-white p-4">
               <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Facturas</p>
               <p className="mt-1 text-2xl font-black">{ventas.facturas}</p>
-            </div>
-            <div className="rounded-xl border border-slate-200 bg-white p-4">
-              <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Diferencia de caja</p>
-              <div className="mt-1">
-                <DiferenciaCaja diferencia={diferencia} />
-              </div>
             </div>
           </div>
 

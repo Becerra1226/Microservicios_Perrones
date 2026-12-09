@@ -161,7 +161,6 @@ function AdminTurnos() {
 
   const cerrados = turnos.filter((t) => t.estado === "CERRADO");
   const vendido = cerrados.reduce((suma, t) => suma + Number(t.total_ventas || 0), 0);
-  const diferencia = cerrados.reduce((suma, t) => suma + Number(t.diferencia || 0), 0);
   const abiertos = turnos.length - cerrados.length;
 
   return (
@@ -230,7 +229,7 @@ function AdminTurnos() {
 
       {!cargando && !error && (
         <>
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
             <div className="rounded-xl border border-slate-200 bg-white p-4">
               <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Turnos</p>
               <p className="mt-1 text-2xl font-black">{turnos.length}</p>
@@ -242,12 +241,6 @@ function AdminTurnos() {
             <div className="rounded-xl border border-slate-200 bg-white p-4">
               <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Vendido (cerrados)</p>
               <p className="mt-1 text-2xl font-black">{formatoPesos(vendido)}</p>
-            </div>
-            <div className="rounded-xl border border-slate-200 bg-white p-4">
-              <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Diferencia de caja</p>
-              <div className="mt-1">
-                <DiferenciaCaja diferencia={diferencia} />
-              </div>
             </div>
           </div>
 

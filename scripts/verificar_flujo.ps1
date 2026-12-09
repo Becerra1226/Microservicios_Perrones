@@ -1433,6 +1433,45 @@ if ($invBase.Status -eq 0) {
       Check "quitarlo otra vez -> 404" ((Invoke-Api "DELETE" "$TurnosUrl/gastos/sin-turno/$($gMio.id)" $null $token $null).Status -eq 404)
     }
     Check "las compras de inventario no se anotan solas desde fuera: /gastos/de-compra sin clave interna -> 403" ((Invoke-Api "POST" "$TurnosUrl/gastos/de-compra" @{ motivo = "Compra de prueba"; valor = 1000; desde_caja = $false } $token $null).Status -eq 403)
+    Check "quitar el gasto de una compra sin la clave interna -> 403 (ni ADMIN desde el navegador)" ((Invoke-Api "DELETE" "$TurnosUrl/gastos/de-compra/1" $null $token $null).Status -eq 403)
+
+    # anular un ingreso: resta lo que entro, deja el motivo y quita el gasto de esa compra
+    $ia = Invoke-Api "POST" "$InventarioUrl/inventario/insumos" @{ nombre = "ZZ Prueba anular $suf"; unidad = "kg"; tipo = "COMPRADO" } $token $null
+    if ($ia.Status -eq 201) {
+      $idA = [int]$ia.Data.id
+      $ea = Invoke-Api "POST" "$InventarioUrl/inventario/entradas" @{ insumo_id = $idA; cantidad = 2; costo_total = 8000; pago = "FUERA_DE_CAJA"; nota = "Prueba automatica" } $token $null
+      Check "ingreso de 2 kg por 8000 (fuera de caja) -> 201 con su gasto" (($ea.Status -eq 201) -and ($ea.Data.gasto.gasto_id -gt 0)) ("estado " + $ea.Status + " " + $ea.Text)
+      $movA = [int]$ea.Data.movimiento_id
+      $anUrl = "$InventarioUrl/inventario/movimientos/$movA/anular"
+      Check "anular sin token -> 401" ((Invoke-Api "POST" $anUrl @{ motivo = "Prueba de anulacion" } $null $null).Status -eq 401)
+      Check "anular sin motivo -> 400" ((Invoke-Api "POST" $anUrl @{} $token $null).Status -eq 400)
+      Check "anular con un motivo de 2 letras -> 400" ((Invoke-Api "POST" $anUrl @{ motivo = "ab" } $token $null).Status -eq 400)
+      Check "anular un movimiento que no existe -> 404" ((Invoke-Api "POST" "$InventarioUrl/inventario/movimientos/999999999/anular" @{ motivo = "Prueba de anulacion" } $token $null).Status -eq 404)
+      $hoyA = (Get-Date).ToString("yyyy-MM-dd")
+      $rA1 = Invoke-Api "GET" "$TurnosUrl/gastos/resumen?desde=$hoyA&hasta=$hoyA" $null $token $null
+      Check "antes de anular, el gasto de esa compra esta en las estadisticas" (@(@($rA1.Data.lista) | Where-Object { $_.motivo -like "*ZZ Prueba anular $suf*" }).Count -eq 1) ($rA1.Text)
+      $an = Invoke-Api "POST" $anUrl @{ motivo = "Prueba de anulacion" } $token $null
+      Check "anular el ingreso (ADMIN) -> 201, el stock vuelve a 0 y el gasto se quita" (($an.Status -eq 201) -and ([decimal]$an.Data.despues -eq 0) -and ($an.Data.gasto.estado -eq "QUITADO")) ("estado " + $an.Status + " " + $an.Text)
+      $rA2 = Invoke-Api "GET" "$TurnosUrl/gastos/resumen?desde=$hoyA&hasta=$hoyA" $null $token $null
+      Check "el gasto ya no sale en las estadisticas" (@(@($rA2.Data.lista) | Where-Object { $_.motivo -like "*ZZ Prueba anular $suf*" }).Count -eq 0) ($rA2.Text)
+      $hA = Invoke-Api "GET" "$InventarioUrl/inventario/insumos/$idA/movimientos" $null $token $null
+      $hIng = @($hA.Data.movimientos) | Where-Object { $_.id -eq $movA } | Select-Object -First 1
+      $hAnu = @($hA.Data.movimientos) | Where-Object { $_.tipo -eq "ANULACION_COMPRA" } | Select-Object -First 1
+      Check "el historial deja el ingreso marcado como anulado, con el motivo y quien lo anulo" (($null -ne $hIng) -and ($hIng.anulado -eq $true) -and ($hIng.anulacion.motivo -eq "Prueba de anulacion") -and ($hIng.puede_anular -eq $false)) ($hA.Text)
+      Check "y un movimiento de anulacion que resta lo que habia entrado" (($null -ne $hAnu) -and ([decimal]$hAnu.cantidad -eq -2) -and ($hAnu.anula_id -eq $movA)) ($hA.Text)
+      Check "anularlo otra vez -> 409" ((Invoke-Api "POST" $anUrl @{ motivo = "Prueba de anulacion" } $token $null).Status -eq 409)
+      if ($hAnu) { Check "anular la propia anulacion -> 400" ((Invoke-Api "POST" "$InventarioUrl/inventario/movimientos/$($hAnu.id)/anular" @{ motivo = "Prueba de anulacion" } $token $null).Status -eq 400) }
+
+      # si ya se uso parte de esa mercancia, no se puede anular (y el gasto se queda)
+      $eb = Invoke-Api "POST" "$InventarioUrl/inventario/entradas" @{ insumo_id = $idA; cantidad = 3; costo_total = 9000; pago = "FUERA_DE_CAJA"; nota = "Prueba automatica" } $token $null
+      $null = Invoke-Api "POST" "$InventarioUrl/inventario/mermas" @{ insumo_id = $idA; cantidad = 2; motivo = "Prueba: se uso parte" } $token $null
+      $anB = Invoke-Api "POST" "$InventarioUrl/inventario/movimientos/$([int]$eb.Data.movimiento_id)/anular" @{ motivo = "Prueba de anulacion" } $token $null
+      Check "con parte ya usada (quedan 1 de 3) no se puede anular -> 409" (($anB.Status -eq 409) -and ($anB.Text -match "ya solo quedan")) ("estado " + $anB.Status + " " + $anB.Text)
+      $rA3 = Invoke-Api "GET" "$TurnosUrl/gastos/resumen?desde=$hoyA&hasta=$hoyA" $null $token $null
+      Check "y su gasto sigue en las estadisticas" (@(@($rA3.Data.lista) | Where-Object { $_.motivo -like "*ZZ Prueba anular $suf*" }).Count -eq 1) ($rA3.Text)
+    } else {
+      Check "crear el insumo de prueba para anular ingresos -> 201" $false ("estado " + $ia.Status + " " + $ia.Text)
+    }
 
     # produccion: 4 kg -> 20 bolsas de 150 g
     $pr = Invoke-Api "POST" "$InventarioUrl/inventario/producciones" @{ origen_id = $idC; cantidad_usada = 4; resultado_id = $idB; cantidad_obtenida = 20; peso_por_unidad = 0.15 } $token $null

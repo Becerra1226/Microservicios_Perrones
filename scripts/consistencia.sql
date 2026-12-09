@@ -347,3 +347,17 @@ SELECT '46. (informativo) Gastos del turno sin categoria (los anteriores a la mi
 SELECT COUNT(*) AS cantidad, COALESCE(SUM(valor), 0) AS total
 FROM turnos.gastos
 WHERE categoria_id IS NULL;
+
+SELECT '47. Inventario: ingresos anulados sin su movimiento de anulacion (o anulaciones que no cuadran con el ingreso) (migracion 018)' AS revision;
+SELECT c.id AS ingreso, c.insumo_id, c.cantidad, c.anulado_por_id, a.id AS anulacion, a.anula_id, a.cantidad AS cantidad_anulacion
+FROM inventario.movimientos c
+LEFT JOIN inventario.movimientos a ON a.id = c.anulado_por_id
+WHERE c.anulado_por_id IS NOT NULL
+  AND (a.id IS NULL OR a.tipo <> 'ANULACION_COMPRA' OR a.anula_id <> c.id OR a.insumo_id <> c.insumo_id OR ABS(a.cantidad + c.cantidad) > 0.00005);
+
+SELECT '48. Inventario: movimientos de anulacion cuyo ingreso no apunta de vuelta a ellos o que no tienen motivo (migracion 018)' AS revision;
+SELECT a.id AS anulacion, a.anula_id, a.motivo
+FROM inventario.movimientos a
+LEFT JOIN inventario.movimientos c ON c.id = a.anula_id
+WHERE a.tipo = 'ANULACION_COMPRA'
+  AND (c.id IS NULL OR c.anulado_por_id <> a.id OR a.motivo IS NULL OR CHAR_LENGTH(TRIM(a.motivo)) < 3);

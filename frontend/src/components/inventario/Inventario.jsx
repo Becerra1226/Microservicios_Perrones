@@ -380,7 +380,7 @@ function Inventario() {
         <ModalProduccion insumos={insumos} resultadoInicial={ventana.resultado || null} onCerrar={cerrar} onGuardado={guardado} />
       )}
       {ventana?.tipo === "conteo" && <ModalConteo insumos={insumos} onCerrar={cerrar} onGuardado={guardado} />}
-      {ventana?.tipo === "historial" && <ModalHistorial insumo={ventana.insumo} onCerrar={cerrar} />}
+      {ventana?.tipo === "historial" && <ModalHistorial insumo={ventana.insumo} onCerrar={cerrar} onCambio={cargar} />}
     </div>
   );
 }

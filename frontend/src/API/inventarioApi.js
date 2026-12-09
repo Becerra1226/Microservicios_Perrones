@@ -35,6 +35,11 @@ export const obtenerHistorial = (id, filtros = {}) =>
 export const registrarEntrada = (cuerpo) =>
   pedir(api.post("/inventario/entradas", cuerpo), "No se pudo registrar la entrada");
 
+// Anula un ingreso (compra): resta lo que entró y quita su gasto. El motivo es obligatorio.
+// Devuelve { despues, insumo, gasto: { estado: QUITADO | YA_NO_ESTABA | NINGUNO | SIN_VINCULO | ERROR, aviso? } }
+export const anularIngreso = (movimientoId, motivo) =>
+  pedir(api.post(`/inventario/movimientos/${movimientoId}/anular`, { motivo }), "No se pudo anular el ingreso");
+
 // cuerpo: { insumo_id, cantidad, motivo }
 export const registrarMerma = (cuerpo) =>
   pedir(api.post("/inventario/mermas", cuerpo), "No se pudo registrar la merma");

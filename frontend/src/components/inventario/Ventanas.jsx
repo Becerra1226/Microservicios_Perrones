@@ -10,6 +10,7 @@ import {
   registrarProduccion,
   registrarConteo,
   obtenerHistorial,
+  anularIngreso,
 } from "../../API/inventarioApi";
 import { obtenerTurnoActual } from "../../API/turnosApi";
 import { formatoPesos, mensajeDe } from "../../utils/formato";
@@ -628,30 +629,52 @@ export function ModalConteo({ insumos, onCerrar, onGuardado }) {
 const cuando = (fecha) =>
   new Date(fecha).toLocaleString("es-CO", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
 
-export function ModalHistorial({ insumo, onCerrar }) {
-  const [estado, setEstado] = useState({ cargando: true, error: "", movimientos: [] });
+export function ModalHistorial({ insumo, onCerrar, onCambio }) {
+  const [estado, setEstado] = useState({ cargando: true, error: "", movimientos: [], stock: insumo.stock });
+  const [recarga, setRecarga] = useState(0);
+  const [anulando, setAnulando] = useState(null);
+  const [confirmacion, setConfirmacion] = useState(null);
 
   useEffect(() => {
     let activo = true;
     const carga = setTimeout(() => {
       obtenerHistorial(insumo.id, { limite: 200 })
-        .then((r) => activo && setEstado({ cargando: false, error: "", movimientos: r.movimientos }))
-        .catch((err) => activo && setEstado({ cargando: false, error: mensajeDe(err), movimientos: [] }));
+        .then((r) => activo && setEstado({ cargando: false, error: "", movimientos: r.movimientos, stock: r.insumo?.stock ?? insumo.stock }))
+        .catch((err) => activo && setEstado((a) => ({ ...a, cargando: false, error: mensajeDe(err), movimientos: [] })));
     }, 0);
     return () => {
       activo = false;
       clearTimeout(carga);
     };
-  }, [insumo.id]);
+  }, [insumo.id, insumo.stock, recarga]);
 
-  const { cargando, error, movimientos } = estado;
+  const { cargando, error, movimientos, stock } = estado;
+
+  const anulado = (resultado) => {
+    setAnulando(null);
+    setConfirmacion({
+      mensaje: `Ingreso anulado: se restaron ${formatoCantidad(anulando.cantidad)} ${insumo.unidad}. Quedan ${formatoCantidad(resultado.despues)} ${insumo.unidad}.${
+        resultado.gasto?.estado === "QUITADO" ? " También se quitó el gasto de esa compra." : ""
+      }`,
+      aviso: resultado.gasto?.aviso || "",
+    });
+    setRecarga((n) => n + 1);
+    if (onCambio) onCambio();
+  };
 
   return (
+    <>
     <Modal titulo={`Historial: ${insumo.nombre}`} onCerrar={onCerrar} ancho="max-w-3xl">
       <div className="space-y-3">
         <p className="text-sm text-slate-500">
-          Ahora hay {formatoCantidad(insumo.stock)} {insumo.unidad}. Se muestran los últimos movimientos.
+          Ahora hay {formatoCantidad(stock)} {insumo.unidad}. Se muestran los últimos movimientos.
         </p>
+        {confirmacion && (
+          <div role="status" className="space-y-1 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
+            <p>{confirmacion.mensaje}</p>
+            {confirmacion.aviso && <p className="rounded bg-amber-50 px-2 py-1 text-amber-800">{confirmacion.aviso}</p>}
+          </div>
+        )}
         <MensajeError texto={error} />
         {cargando ? (
           <div className="flex justify-center py-10 text-slate-400">
@@ -669,26 +692,53 @@ export function ModalHistorial({ insumo, onCerrar }) {
                   <th className="px-3 py-2 text-right">Cantidad</th>
                   <th className="px-3 py-2 text-right">Quedó</th>
                   <th className="px-3 py-2">Quién</th>
+                  <th className="px-3 py-2"></th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {movimientos.map((m) => (
-                  <tr key={m.id}>
+                  <tr key={m.id} className={m.anulado ? "bg-slate-50/70" : ""}>
                     <td className="whitespace-nowrap px-3 py-2 text-slate-500">{cuando(m.creado_en)}</td>
                     <td className="px-3 py-2">
-                      <span className="font-medium text-slate-800">{NOMBRES_MOVIMIENTO[m.tipo] || m.tipo}</span>
+                      <span className={`font-medium ${m.anulado ? "text-slate-400 line-through" : "text-slate-800"}`}>
+                        {NOMBRES_MOVIMIENTO[m.tipo] || m.tipo}
+                      </span>
+                      {m.anulado && (
+                        <span className="ml-2 rounded-full bg-red-50 px-2 py-0.5 text-xs font-bold text-red-700">Anulado</span>
+                      )}
                       {m.referencia && <span className="ml-1 text-xs text-slate-400">{m.referencia}</span>}
                       {m.motivo && <span className="block text-xs text-slate-400">{m.motivo}</span>}
                       {m.tipo === "COMPRA" && m.costo_total !== null && (
                         <span className="block text-xs text-slate-400">Pagado: {formatoPesos(m.costo_total)}</span>
                       )}
+                      {m.anulado && m.anulacion && (
+                        <span className="block text-xs text-red-600">
+                          Lo anuló {m.anulacion.usuario_nombre || "—"}, {cuando(m.anulacion.creado_en)}: {m.anulacion.motivo}
+                        </span>
+                      )}
                     </td>
-                    <td className={`whitespace-nowrap px-3 py-2 text-right font-bold tabular-nums ${m.cantidad < 0 ? "text-red-600" : "text-emerald-700"}`}>
+                    <td
+                      className={`whitespace-nowrap px-3 py-2 text-right font-bold tabular-nums ${
+                        m.anulado ? "text-slate-400 line-through" : m.cantidad < 0 ? "text-red-600" : "text-emerald-700"
+                      }`}
+                    >
                       {m.cantidad > 0 ? "+" : ""}
                       {formatoCantidad(m.cantidad)}
                     </td>
                     <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-600">{formatoCantidad(m.stock_despues)}</td>
                     <td className="px-3 py-2 text-slate-500">{m.usuario_nombre || "—"}</td>
+                    <td className="whitespace-nowrap px-3 py-2 text-right">
+                      {m.puede_anular && (
+                        <button
+                          type="button"
+                          onClick={() => setAnulando(m)}
+                          aria-label={`Anular el ingreso de ${formatoCantidad(m.cantidad)} ${insumo.unidad}`}
+                          className="cursor-pointer rounded-lg border border-red-200 px-2.5 py-1 text-xs font-semibold text-red-700 hover:bg-red-50"
+                        >
+                          Anular
+                        </button>
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -696,6 +746,63 @@ export function ModalHistorial({ insumo, onCerrar }) {
           </div>
         )}
       </div>
+    </Modal>
+    {anulando && <ModalAnularIngreso insumo={insumo} movimiento={anulando} stock={stock} onCerrar={() => setAnulando(null)} onAnulado={anulado} />}
+    </>
+  );
+}
+
+// ---------- Anular un ingreso (desde el historial) ----------
+function ModalAnularIngreso({ insumo, movimiento, stock, onCerrar, onAnulado }) {
+  const [motivo, setMotivo] = useState("");
+  const alcanza = stock >= movimiento.cantidad;
+  const listo = alcanza && motivo.trim().length >= 3;
+
+  const [{ ocupado, error }, enviar] = useEnvio(() => anularIngreso(movimiento.id, motivo), onAnulado);
+
+  return (
+    <Modal titulo="Anular ingreso" onCerrar={onCerrar} ocupado={ocupado}>
+      <form onSubmit={enviar} className="space-y-3">
+        <p className="text-sm text-slate-600">
+          Ingreso de <b>{formatoCantidad(movimiento.cantidad)} {insumo.unidad}</b> de {insumo.nombre} del {cuando(movimiento.creado_en)}
+          {movimiento.costo_total !== null && <> (pagado {formatoPesos(movimiento.costo_total)})</>}.
+        </p>
+        {alcanza ? (
+          <p className="text-sm text-slate-500">
+            Se restan del inventario (quedarían {formatoCantidad(stock - movimiento.cantidad)} {insumo.unidad}) y se quita el gasto que se anotó con esa compra.
+            El ingreso queda en el historial como anulado, con tu motivo.
+          </p>
+        ) : (
+          <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+            Ya solo quedan {formatoCantidad(stock)} {insumo.unidad}: parte de esa mercancía ya se usó, así que este ingreso no se puede anular.
+            Si algo se dañó, anótalo como merma.
+          </div>
+        )}
+        <Etiqueta texto="¿Por qué se anula?">
+          <input
+            value={motivo}
+            onChange={(e) => setMotivo(e.target.value)}
+            maxLength={255}
+            placeholder="Se digitó mal, no llegó el pedido..."
+            className={campo}
+            autoFocus
+            aria-label="Motivo de la anulación"
+          />
+        </Etiqueta>
+        <MensajeError texto={error} />
+        <div className="flex justify-end gap-2 pt-1">
+          <button type="button" onClick={onCerrar} disabled={ocupado} className={botonSecundario}>
+            Cancelar
+          </button>
+          <button
+            type="submit"
+            disabled={ocupado || !listo}
+            className="cursor-pointer rounded-xl bg-red-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {ocupado ? "Anulando..." : "Anular ingreso"}
+          </button>
+        </div>
+      </form>
     </Modal>
   );
 }

@@ -35,6 +35,7 @@ export const NOMBRES_MOVIMIENTO = {
   MERMA: "Merma",
   CONTEO: "Conteo",
   AJUSTE: "Ajuste",
+  ANULACION_COMPRA: "Ingreso anulado",
 };
 
 // Con una lista de productos y de recetas, el margen de cada plato: { costo, precio, ganancia, porcentaje }

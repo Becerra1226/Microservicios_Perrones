@@ -139,7 +139,7 @@ function App() {
               <Route path="/pedido" element={<Ordenes />} />
               {!esMesero && <Route path="/pago" element={<PasarelaPago />} />}
               {!esMesero && <Route path="/entregas" element={<Entregas />} />}
-              {!esMesero && <Route path="/turno" element={<Turno />} />}
+              {!esMesero && <Route path="/turno" element={<Turno esAdmin={esAdmin} />} />}
               {!esMesero && <Route path="/gastos" element={<Gastos />} />}
               {!esMesero && <Route path="/inventario" element={<Inventario />} />}
               {esAdmin && <Route path="/admin/*" element={<Admin />} />}

@@ -138,9 +138,10 @@ export const cerrarTurno = async (cuerpo) => {
   }
 };
 
-export const obtenerMisTurnos = async () => {
+// Sin fechas: los últimos 15. Con desde y hasta (AAAA-MM-DD, máximo 31 días): los de ese rango.
+export const obtenerMisTurnos = async (desde, hasta) => {
   try {
-    const { data } = await api.get("/turnos/mios");
+    const { data } = await api.get("/turnos/mios", { params: desde && hasta ? { desde, hasta } : {} });
     return data;
   } catch (error) {
     throw errorDeApi(error, "No se pudieron consultar tus turnos");

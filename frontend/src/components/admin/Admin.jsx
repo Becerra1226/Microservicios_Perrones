@@ -2,8 +2,7 @@ import { Routes, Route, Navigate, useLocation } from "react-router-dom";
 import AdminProductos from "./AdminProductos";
 import AdminUsuarios from "./AdminUsuarios";
 import AdminMesas from "./AdminMesas";
-import AdminVentas from "./AdminVentas";
-import AdminGastos from "./AdminGastos";
+import VentasYGastos from "./ventasgastos/VentasYGastos";
 import AdminTurnos from "./AdminTurnos";
 import AdminAnulaciones from "./AdminAnulaciones";
 import { SECCIONES_ADMIN } from "./secciones";
@@ -34,8 +33,10 @@ function Admin() {
         <Route path="usuarios" element={<AdminUsuarios />} />
         <Route path="mesas" element={<AdminMesas />} />
         <Route path="turnos" element={<AdminTurnos />} />
-        <Route path="ventas" element={<AdminVentas />} />
-        <Route path="gastos" element={<AdminGastos />} />
+        <Route path="ventas-gastos" element={<VentasYGastos />} />
+        {/* Las secciones Ventas y Gastos se juntaron: los enlaces viejos llevan a la nueva */}
+        <Route path="ventas" element={<Navigate to="/admin/ventas-gastos" replace />} />
+        <Route path="gastos" element={<Navigate to="/admin/ventas-gastos" replace />} />
         <Route path="anulaciones" element={<AdminAnulaciones />} />
         <Route path="*" element={<Navigate to="productos" replace />} />
       </Routes>

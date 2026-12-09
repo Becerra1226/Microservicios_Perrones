@@ -23,15 +23,25 @@ export const crearFactura = async (payload, idempotencyKey) => {
   }
 };
 
-// Resumen de ventas entre dos fechas AAAA-MM-DD (solo ADMIN)
-export const obtenerResumenVentas = async (desde, hasta) => {
+// Resumen de ventas entre dos fechas AAAA-MM-DD (solo ADMIN). Con usuarioId, solo lo que cobró ese cajero.
+export const obtenerResumenVentas = async (desde, hasta, usuarioId) => {
   try {
     const response = await apiFacturacion.get("/reportes/resumen", {
-      params: { desde, hasta },
+      params: { desde, hasta, ...(usuarioId ? { usuario_id: usuarioId } : {}) },
     });
     return response.data;
   } catch (error) {
     throw errorDeApi(error, "Error al obtener el resumen de ventas");
+  }
+};
+
+// Ventas día por día entre dos fechas (solo ADMIN): { desde, hasta, dias: [{ fecha, facturas, ventas, propinas, devuelto }] }
+export const obtenerVentasPorDia = async (desde, hasta) => {
+  try {
+    const response = await apiFacturacion.get("/reportes/por-dia", { params: { desde, hasta } });
+    return response.data;
+  } catch (error) {
+    throw errorDeApi(error, "Error al obtener las ventas por día");
   }
 };
 
@@ -143,10 +153,12 @@ export const listarCambios = async (filtros = {}) => {
   }
 };
 
-// Lo que cobró hoy quien tiene la sesión abierta
-export const obtenerMisVentas = async () => {
+// Lo que cobró quien tiene la sesión abierta: hoy, o entre dos fechas AAAA-MM-DD (máximo 31 días)
+export const obtenerMisVentas = async (desde, hasta) => {
   try {
-    const response = await apiFacturacion.get("/reportes/mis-ventas");
+    const response = await apiFacturacion.get("/reportes/mis-ventas", {
+      params: desde && hasta ? { desde, hasta } : {},
+    });
     return response.data;
   } catch (error) {
     throw errorDeApi(error, "Error al obtener tus ventas del día");

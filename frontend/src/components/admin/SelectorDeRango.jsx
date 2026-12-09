@@ -14,16 +14,24 @@ function rangoDeMes(mesesAtras = 0) {
   return { desde: texto(primero), hasta: mesesAtras === 0 ? fechaLocal() : texto(ultimo) };
 }
 
+// Primer día del rango con que arranca el selector: hoy, los últimos 7 días o lo que va del mes
+const rangoInicial = (inicial) => {
+  if (inicial === "mes") return rangoDeMes(0);
+  if (inicial === "semana") return { desde: fechaLocal(6), hasta: fechaLocal() };
+  return { desde: fechaLocal(), hasta: fechaLocal() };
+};
+
 // Elegir un rango de fechas con atajos (hoy, ayer, 7 días, este mes, mes pasado). Consulta de una
-// vez al abrir y cada vez que se cambia. `inicial`: "hoy" o "mes" (desde el día 1 hasta hoy).
+// vez al abrir y cada vez que se cambia. `inicial`: "hoy", "semana" (últimos 7 días) o "mes" (desde el día 1 hasta hoy).
+// `ultimos30`: agrega el atajo de los últimos 30 días.
 //   onConsultar(desde, hasta): debe ser estable (useCallback), porque se vuelve a consultar si cambia
-function SelectorDeRango({ onConsultar, cargando = false, inicial = "hoy" }) {
-  const [desde, setDesde] = useState(() => (inicial === "mes" ? rangoDeMes(0).desde : fechaLocal()));
+function SelectorDeRango({ onConsultar, cargando = false, inicial = "hoy", ultimos30 = false }) {
+  const [desde, setDesde] = useState(() => rangoInicial(inicial).desde);
   const [hasta, setHasta] = useState(() => fechaLocal());
 
   useEffect(() => {
     const primeraCarga = setTimeout(() => {
-      const rango = inicial === "mes" ? rangoDeMes(0) : { desde: fechaLocal(), hasta: fechaLocal() };
+      const rango = rangoInicial(inicial);
       onConsultar(rango.desde, rango.hasta);
     }, 0);
     return () => clearTimeout(primeraCarga);
@@ -82,6 +90,11 @@ function SelectorDeRango({ onConsultar, cargando = false, inicial = "hoy" }) {
         <button type="button" onClick={() => elegir(fechaLocal(6), fechaLocal())} className={botonAtajo}>
           Últimos 7 días
         </button>
+        {ultimos30 && (
+          <button type="button" onClick={() => elegir(fechaLocal(29), fechaLocal())} className={botonAtajo}>
+            Últimos 30 días
+          </button>
+        )}
         <button
           type="button"
           onClick={() => {

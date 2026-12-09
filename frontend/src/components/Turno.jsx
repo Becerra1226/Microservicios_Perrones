@@ -1,16 +1,14 @@
 import { useState, useEffect, useCallback } from "react";
 import { Link } from "react-router-dom";
 import { Loader2, Banknote, CreditCard, Smartphone, RefreshCw, Wallet, Receipt, Save } from "lucide-react";
-import { obtenerTurnoActual, obtenerCuadre, obtenerMisTurnos } from "../API/turnosApi";
+import { obtenerTurnoActual, obtenerCuadre } from "../API/turnosApi";
 import { obtenerMisVentas, listarSolicitudes, obtenerPorEntregar } from "../API/facturacionApi";
 import { formatoPesos, mensajeDe } from "../utils/formato";
 import { useTurno } from "../context/TurnoContext";
-import DetalleTurnoCerrado from "./DetalleTurnoCerrado";
 import ResumenDeVentas from "./ResumenDeVentas";
 import MisSolicitudes from "./MisSolicitudes";
 import CancelacionesTurno from "./CancelacionesTurno";
-import DiferenciaCaja from "./DiferenciaCaja";
-import Modal from "./admin/Modal";
+import ConsultaDeTurnos from "./ConsultaDeTurnos";
 
 const horaCorta = (fecha) =>
   new Date(fecha).toLocaleTimeString("es-CO", { hour: "2-digit", minute: "2-digit" });
@@ -23,7 +21,8 @@ const fechaCorta = (fecha) =>
     minute: "2-digit",
   });
 
-function Turno() {
+// esAdmin: el administrador, además de su propia caja, puede consultar los turnos de todos los cajeros
+function Turno({ esAdmin = false }) {
   const { abrirDialogoAbrir, abrirDialogoCerrar } = useTurno();
   const [estado, setEstado] = useState({
     cargando: true,
@@ -31,21 +30,18 @@ function Turno() {
     turno: null,
     cuadre: null,
     hoy: null,
-    historial: [],
     solicitudes: [],
   });
   const [aviso, setAviso] = useState("");
   const [vista, setVista] = useState("turno"); // "turno" | "hoy"
-  const [detalle, setDetalle] = useState(null);
   const [verCancelaciones, setVerCancelaciones] = useState(false);
 
   const cargar = useCallback(async () => {
     try {
       const turno = await obtenerTurnoActual();
-      const [cuadre, hoy, historial, propias, porEntregar] = await Promise.all([
+      const [cuadre, hoy, propias, porEntregar] = await Promise.all([
         turno ? obtenerCuadre() : null,
         obtenerMisVentas(),
-        obtenerMisTurnos(),
         listarSolicitudes(),
         obtenerPorEntregar(),
       ]);
@@ -54,7 +50,7 @@ function Turno() {
       const ids = new Set(propias.map((s) => s.id));
       const deOtros = porEntregar.lista.filter((s) => !ids.has(s.id)).map((s) => ({ ...s, deOtro: true }));
       const solicitudes = [...propias, ...deOtros];
-      setEstado({ cargando: false, error: "", turno, cuadre, hoy, historial, solicitudes });
+      setEstado({ cargando: false, error: "", turno, cuadre, hoy, solicitudes });
     } catch (err) {
       setEstado((anterior) => ({ ...anterior, cargando: false, error: mensajeDe(err) }));
     }
@@ -70,7 +66,7 @@ function Turno() {
     };
   }, [cargar]);
 
-  const { cargando, error, turno, cuadre, hoy, historial, solicitudes } = estado;
+  const { cargando, error, turno, cuadre, hoy, solicitudes } = estado;
 
   if (cargando) {
     return (
@@ -80,7 +76,6 @@ function Turno() {
     );
   }
 
-  const cerrados = historial.filter((t) => t.estado === "CERRADO");
   const porMetodo = cuadre?.resumen.por_metodo;
   const devueltoEn = (metodo) => cuadre?.resumen.devoluciones?.por_metodo?.[metodo]?.total || 0;
   const mostrarAviso = (mensaje) => {
@@ -96,7 +91,9 @@ function Turno() {
             <Wallet className="h-6 w-6" />
             Mi turno
           </h2>
-          <p className="mt-1 text-sm text-slate-500">Tu caja y lo que has vendido</p>
+          <p className="mt-1 text-sm text-slate-500">
+            {esAdmin ? "Tu caja y lo que has vendido, y los turnos de todos" : "Tu caja y lo que has vendido"}
+          </p>
         </div>
         <button
           onClick={cargar}
@@ -286,56 +283,7 @@ function Turno() {
 
       <MisSolicitudes solicitudes={solicitudes} puedeDevolver={Boolean(turno)} onCambio={mostrarAviso} />
 
-      {cerrados.length > 0 && (
-        <section className="space-y-3">
-          <div>
-            <h3 className="text-lg font-bold text-slate-900">Mis turnos recientes</h3>
-            <p className="text-sm text-slate-500">
-              Toca un turno para ver su cuadre y todas sus ventas, por si algo no cuadra.
-            </p>
-          </div>
-          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-            <table className="w-full text-left text-sm">
-              <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
-                <tr>
-                  <th className="px-4 py-3">Abierto</th>
-                  <th className="px-4 py-3 text-right">Vendido</th>
-                  <th className="px-4 py-3 text-right">Quedó en caja</th>
-                  <th className="px-4 py-3 text-right">Resultado</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {cerrados.map((t) => (
-                  <tr
-                    key={t.id}
-                    onClick={() => setDetalle(t)}
-                    className="cursor-pointer hover:bg-slate-50"
-                  >
-                    <td className="px-4 py-3">{fechaCorta(t.abierto_en)}</td>
-                    <td className="px-4 py-3 text-right">{formatoPesos(t.total_ventas || 0)}</td>
-                    <td className="px-4 py-3 text-right">
-                      {t.efectivo_deja === null ? "—" : formatoPesos(t.efectivo_deja)}
-                    </td>
-                    <td className="px-4 py-3 text-right">
-                      <DiferenciaCaja diferencia={t.diferencia || 0} />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
-
-      {detalle && (
-        <Modal
-          titulo={`Turno del ${fechaCorta(detalle.abierto_en)}`}
-          ancho="max-w-4xl"
-          onCerrar={() => setDetalle(null)}
-        >
-          <DetalleTurnoCerrado turno={detalle} />
-        </Modal>
-      )}
+      <ConsultaDeTurnos esAdmin={esAdmin} puedeCorregir={Boolean(turno)} />
     </div>
   );
 }

@@ -575,11 +575,33 @@ router.delete("/turnos/actual/borrador", async (req, res) => {
 });
 
 // =====================================
-// Mis últimos turnos
+// Mis turnos: los últimos 15, o los de un rango (?desde&hasta, máximo 31 días seguidos).
+// Siempre y solo los del usuario de la sesión: el id sale del token, no de la petición.
 // =====================================
+const MAX_DIAS_MIS_TURNOS = 31;
+
 router.get("/turnos/mios", async (req, res) => {
   try {
-    const filas = await turnosModel.getTurnosDeUsuario(req.usuario.sub);
+    const { desde, hasta } = req.query;
+    if (desde === undefined && hasta === undefined) {
+      const filas = await turnosModel.getTurnosDeUsuario(req.usuario.sub);
+      return res.json(filas.map(darFormato));
+    }
+
+    const inicio = desde !== undefined ? desde : hasta;
+    const fin = hasta !== undefined ? hasta : desde;
+    if (!fechaValida(inicio) || !fechaValida(fin)) {
+      return res.status(400).json({ error: "Las fechas deben tener el formato AAAA-MM-DD" });
+    }
+    if (inicio > fin) {
+      return res.status(400).json({ error: "La fecha inicial no puede ser posterior a la final" });
+    }
+    const dias = (new Date(`${fin}T00:00:00Z`) - new Date(`${inicio}T00:00:00Z`)) / 86400000 + 1;
+    if (dias > MAX_DIAS_MIS_TURNOS) {
+      return res.status(400).json({ error: `El rango no puede pasar de ${MAX_DIAS_MIS_TURNOS} días` });
+    }
+
+    const filas = await turnosModel.getTurnosDeUsuario(req.usuario.sub, { limite: 200, desde: inicio, hasta: fin });
     res.json(filas.map(darFormato));
   } catch (error) {
     responderError(res, error, "Error al consultar tus turnos");
@@ -799,6 +821,15 @@ router.get("/turnos", requireRol("ADMIN"), async (req, res) => {
     const desde = req.query.desde !== undefined ? req.query.desde : await turnosModel.getFechaHoy(30);
     const { estado } = req.query;
 
+    // ?usuario_id=N: solo los turnos de ese cajero
+    let usuarioId;
+    if (req.query.usuario_id !== undefined) {
+      usuarioId = Number(req.query.usuario_id);
+      if (!Number.isInteger(usuarioId) || usuarioId <= 0) {
+        return res.status(400).json({ error: "El cajero indicado no es válido" });
+      }
+    }
+
     if (!fechaValida(desde) || !fechaValida(hasta)) {
       return res.status(400).json({ error: "Las fechas deben tener el formato AAAA-MM-DD" });
     }
@@ -811,7 +842,7 @@ router.get("/turnos", requireRol("ADMIN"), async (req, res) => {
       return res.status(400).json({ error: "El estado debe ser ABIERTO o CERRADO" });
     }
 
-    const filas = await turnosModel.listarTurnos({ desde, hasta, estado });
+    const filas = await turnosModel.listarTurnos({ desde, hasta, estado, usuarioId });
     res.json(filas.map(darFormato));
   } catch (error) {
     responderError(res, error, "Error al consultar los turnos");

@@ -506,41 +506,102 @@ function fechaValida(texto) {
   return !Number.isNaN(fecha.getTime()) && fecha.toISOString().slice(0, 10) === texto;
 }
 
+// Lee y valida ?desde&hasta (sin fechas: hoy; solo "desde": ese día). Devuelve { desde, hasta } o { error }.
+function leerRango(query, hoy, maxDias) {
+  const desde = query.desde !== undefined ? query.desde : hoy;
+  const hasta = query.hasta !== undefined ? query.hasta : desde;
+
+  if (!fechaValida(desde) || !fechaValida(hasta)) {
+    return { error: "Las fechas deben tener el formato AAAA-MM-DD" };
+  }
+  if (desde > hasta) {
+    return { error: "La fecha inicial no puede ser posterior a la final" };
+  }
+  const dias = (new Date(`${hasta}T00:00:00Z`) - new Date(`${desde}T00:00:00Z`)) / 86400000 + 1;
+  if (dias > maxDias) {
+    return { error: `El rango no puede pasar de ${maxDias} días` };
+  }
+  return { desde, hasta, dias };
+}
+
 router.get("/reportes/resumen", requireRol("ADMIN"), async (req, res) => {
   try {
     const hoy = await facturacionModel.getFechaHoy();
-    const desde = req.query.desde !== undefined ? req.query.desde : hoy;
-    const hasta = req.query.hasta !== undefined ? req.query.hasta : desde;
+    const rango = leerRango(req.query, hoy, MAX_DIAS_REPORTE);
+    if (rango.error) return res.status(400).json({ error: rango.error });
+    const { desde, hasta } = rango;
 
-    if (!fechaValida(desde) || !fechaValida(hasta)) {
-      return res.status(400).json({
-        error: "Las fechas deben tener el formato AAAA-MM-DD",
-      });
+    // ?usuario_id=N: solo lo que cobró ese cajero (sin él, el de todos)
+    let usuarioId;
+    if (req.query.usuario_id !== undefined) {
+      usuarioId = Number(req.query.usuario_id);
+      if (!Number.isInteger(usuarioId) || usuarioId <= 0) {
+        return res.status(400).json({ error: "El cajero indicado no es válido" });
+      }
     }
 
-    if (desde > hasta) {
-      return res.status(400).json({
-        error: "La fecha inicial no puede ser posterior a la final",
-      });
-    }
+    const resumen = await facturacionModel.getResumen({ desde, hasta, usuarioId });
 
-    const dias =
-      (new Date(`${hasta}T00:00:00Z`) - new Date(`${desde}T00:00:00Z`)) / 86400000 + 1;
-
-    if (dias > MAX_DIAS_REPORTE) {
-      return res.status(400).json({
-        error: `El rango no puede pasar de ${MAX_DIAS_REPORTE} días`,
-      });
-    }
-
-    const resumen = await facturacionModel.getResumenVentas(desde, hasta);
-
-    res.json({ desde, hasta, ...formatearResumen(resumen) });
+    res.json({ desde, hasta, ...(usuarioId ? { usuario_id: usuarioId } : {}), ...formatearResumen(resumen) });
   } catch (error) {
     console.error(error);
 
     res.status(500).json({
       error: "Error al obtener el resumen de ventas",
+    });
+  }
+});
+
+// =========================================
+// Ventas día por día de un rango (solo ADMIN), para compararlas con los gastos
+// GET /reportes/por-dia?desde&hasta  ->  { desde, hasta, dias: [{ fecha, facturas, ventas, propinas, devuelto }] }
+// "ventas" = productos vendidos sin propina (más el excedente de los cambios); "devuelto" = dinero entregado
+// a clientes ese día (anulaciones, devoluciones y diferencia de cambios). Salen todos los días del rango.
+// =========================================
+router.get("/reportes/por-dia", requireRol("ADMIN"), async (req, res) => {
+  try {
+    const hoy = await facturacionModel.getFechaHoy();
+    const rango = leerRango(req.query, hoy, MAX_DIAS_REPORTE);
+    if (rango.error) return res.status(400).json({ error: rango.error });
+    const { desde, hasta } = rango;
+
+    const datos = await facturacionModel.getVentasPorDia(desde, hasta);
+
+    const dias = [];
+    const porFecha = {};
+    for (
+      let t = new Date(`${desde}T00:00:00Z`).getTime();
+      t <= new Date(`${hasta}T00:00:00Z`).getTime();
+      t += 86400000
+    ) {
+      const dia = { fecha: new Date(t).toISOString().slice(0, 10), facturas: 0, ventas: 0, propinas: 0, devuelto: 0 };
+      porFecha[dia.fecha] = dia;
+      dias.push(dia);
+    }
+    for (const f of datos.facturas) {
+      const dia = porFecha[f.fecha];
+      if (!dia) continue;
+      dia.facturas += Number(f.facturas);
+      dia.ventas += Number(f.subtotal);
+      dia.propinas += Number(f.propinas);
+    }
+    for (const c of datos.cambios) {
+      const dia = porFecha[c.fecha];
+      if (!dia) continue;
+      dia.ventas += Number(c.excedente);
+      dia.devuelto += Number(c.devuelto);
+    }
+    for (const d of datos.devoluciones) {
+      const dia = porFecha[d.fecha];
+      if (dia) dia.devuelto += Number(d.devuelto);
+    }
+
+    res.json({ desde, hasta, dias });
+  } catch (error) {
+    console.error(error);
+
+    res.status(500).json({
+      error: "Error al obtener las ventas por día",
     });
   }
 });
@@ -576,20 +637,25 @@ router.get("/reportes/turno/:id", async (req, res) => {
 });
 
 // =========================================
-// Mis ventas de hoy (cualquier usuario con sesión: solo lo que cobró él)
-// GET /reportes/mis-ventas
+// Mis ventas (cualquier usuario con sesión: solo lo que cobró él, nunca las de otro)
+// GET /reportes/mis-ventas?desde&hasta   Sin fechas: hoy. Máximo 31 días seguidos.
 // =========================================
+const MAX_DIAS_MIS_VENTAS = 31;
+
 router.get("/reportes/mis-ventas", async (req, res) => {
   try {
     const hoy = await facturacionModel.getFechaHoy();
+    const rango = leerRango(req.query, hoy, MAX_DIAS_MIS_VENTAS);
+    if (rango.error) return res.status(400).json({ error: rango.error });
 
+    // El usuario sale siempre del token: no hay forma de pedir las ventas de otro por aquí
     const resumen = await facturacionModel.getResumen({
-      desde: hoy,
-      hasta: hoy,
+      desde: rango.desde,
+      hasta: rango.hasta,
       usuarioId: req.usuario.sub,
     });
 
-    res.json({ fecha: hoy, ...formatearResumen(resumen) });
+    res.json({ fecha: rango.desde, desde: rango.desde, hasta: rango.hasta, ...formatearResumen(resumen) });
   } catch (error) {
     console.error(error);
 

@@ -327,6 +327,41 @@ async function getResumen({ desde, hasta, turnoId, usuarioId }) {
 // Resumen de ventas entre dos fechas (ambas incluidas, formato YYYY-MM-DD)
 const getResumenVentas = (desde, hasta) => getResumen({ desde, hasta });
 
+// Ventas día por día (para comparar contra los gastos). Mismas reglas que getResumen: la venta cuenta el
+// día en que se cobró, el excedente de un cambio de producto el día del cambio y el dinero devuelto el día
+// en que se entregó. Solo trae los días con movimiento: el controlador completa los demás con ceros.
+async function getVentasPorDia(desde, hasta) {
+  const rango = (columna) => `${columna} >= ? AND ${columna} < DATE_ADD(?, INTERVAL 1 DAY)`;
+
+  const [facturas] = await conection.query(
+    `SELECT DATE_FORMAT(f.fecha_facturacion, '%Y-%m-%d') AS fecha, COUNT(*) AS facturas,
+            COALESCE(SUM(f.subtotal), 0) AS subtotal, COALESCE(SUM(f.propina), 0) AS propinas
+     FROM facturas f
+     WHERE ${rango("f.fecha_facturacion")}
+     GROUP BY fecha`,
+    [desde, hasta],
+  );
+
+  const [cambios] = await conection.query(
+    `SELECT DATE_FORMAT(c.creado_en, '%Y-%m-%d') AS fecha,
+            COALESCE(SUM(c.valor_excedente), 0) AS excedente, COALESCE(SUM(c.valor_devuelto), 0) AS devuelto
+     FROM cambios c
+     WHERE ${rango("c.creado_en")} AND c.metodo_pago IS NOT NULL
+     GROUP BY fecha`,
+    [desde, hasta],
+  );
+
+  const [devoluciones] = await conection.query(
+    `SELECT DATE_FORMAT(s.devuelto_en, '%Y-%m-%d') AS fecha, COALESCE(SUM(s.valor_devolver), 0) AS devuelto
+     FROM solicitudes s
+     WHERE s.devuelto = 1 AND ${rango("s.devuelto_en")}
+     GROUP BY fecha`,
+    [desde, hasta],
+  );
+
+  return { facturas, cambios, devoluciones };
+}
+
 async function emitirFactura(datos, { confirmarExterno, deshacerExterno }) {
   const {
     orden_id,
@@ -426,6 +461,7 @@ module.exports = {
   getFechaHoy,
   getResumen,
   getResumenVentas,
+  getVentasPorDia,
   emitirFactura,
   ClaveDuplicadaError,
   OrdenYaFacturadaError,

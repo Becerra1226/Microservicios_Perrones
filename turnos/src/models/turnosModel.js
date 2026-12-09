@@ -117,16 +117,24 @@ async function abrirTurno({
 }
 
 // Últimos turnos de un usuario (el más reciente primero)
-async function getTurnosDeUsuario(usuario_id, limite = 15) {
+// Sin fechas: los últimos `limite` turnos. Con desde y hasta (YYYY-MM-DD, ambas incluidas, por fecha de apertura):
+// los de ese rango. Siempre solo los de ese usuario.
+async function getTurnosDeUsuario(usuario_id, { limite = 15, desde, hasta } = {}) {
+  const condiciones = ["usuario_id = ?"];
+  const valores = [usuario_id];
+  if (desde !== undefined && hasta !== undefined) {
+    condiciones.push("abierto_en >= ?", "abierto_en < DATE_ADD(?, INTERVAL 1 DAY)");
+    valores.push(desde, hasta);
+  }
   const [filas] = await conection.query(
-    `SELECT ${COLUMNAS} FROM turnos WHERE usuario_id = ? ORDER BY id DESC LIMIT ?`,
-    [usuario_id, limite],
+    `SELECT ${COLUMNAS} FROM turnos WHERE ${condiciones.join(" AND ")} ORDER BY id DESC LIMIT ?`,
+    [...valores, limite],
   );
   return filas;
 }
 
 // Historial para el ADMIN. Filtra por fecha de apertura (ambas fechas incluidas).
-async function listarTurnos({ desde, hasta, estado, limite = 200 }) {
+async function listarTurnos({ desde, hasta, estado, usuarioId, limite = 200 }) {
   const condiciones = [
     "abierto_en >= ?",
     "abierto_en < DATE_ADD(?, INTERVAL 1 DAY)",
@@ -136,6 +144,10 @@ async function listarTurnos({ desde, hasta, estado, limite = 200 }) {
   if (estado) {
     condiciones.push("estado = ?");
     valores.push(estado);
+  }
+  if (usuarioId) {
+    condiciones.push("usuario_id = ?");
+    valores.push(usuarioId);
   }
 
   const [filas] = await conection.query(

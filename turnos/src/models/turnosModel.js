@@ -28,6 +28,7 @@ const COLUMNAS = `id, usuario_id, usuario_nombre, base_efectivo, conteo_apertura
   datafono_total, devoluciones_efectivo, devoluciones_tarjeta, devoluciones_transferencia,
   solicitudes_pendientes,
   gastos_efectivo, gastos_tarjeta, gastos_transferencia, gastos_cantidad,
+  retiros_efectivo, ingresos_efectivo, movimientos_efectivo_cantidad,
   devoluciones_apartadas, devoluciones_apartadas_cantidad, borrador_actualizado_en,
   abierto_en, cerrado_en, estado, cerrado_por,
   facturas, total_ventas, total_propinas,
@@ -176,6 +177,7 @@ async function cerrarTurno(id, datos) {
         devoluciones_efectivo = ?, devoluciones_tarjeta = ?, devoluciones_transferencia = ?,
         solicitudes_pendientes = ?,
         gastos_efectivo = ?, gastos_tarjeta = ?, gastos_transferencia = ?, gastos_cantidad = ?,
+        retiros_efectivo = ?, ingresos_efectivo = ?, movimientos_efectivo_cantidad = ?,
         devoluciones_apartadas = ?, devoluciones_apartadas_cantidad = ?,
         borrador_cierre = NULL, borrador_actualizado_en = NULL,
         conteo_cierre = ?, notas = ?
@@ -205,6 +207,9 @@ async function cerrarTurno(id, datos) {
       datos.gastos_tarjeta,
       datos.gastos_transferencia,
       datos.gastos_cantidad,
+      datos.retiros_efectivo,
+      datos.ingresos_efectivo,
+      datos.movimientos_efectivo_cantidad,
       datos.devoluciones_apartadas,
       datos.devoluciones_apartadas_cantidad,
       JSON.stringify(datos.conteo_cierre),
@@ -285,6 +290,30 @@ async function borrarGasto(turno_id, id) {
     "DELETE FROM gastos WHERE id = ? AND turno_id = ?",
     [id, turno_id],
   );
+  return resultado.affectedRows === 1;
+}
+
+// ---- Retiros e ingresos de efectivo del turno (no son gastos: solo mueven el efectivo de la caja) ----
+async function agregarMovimientoEfectivo(turno_id, { tipo, motivo, valor, registrado_por }) {
+  const [resultado] = await conection.query(
+    `INSERT INTO movimientos_efectivo (turno_id, tipo, motivo, valor, registrado_por) VALUES (?, ?, ?, ?, ?)`,
+    [turno_id, tipo, motivo, valor, registrado_por],
+  );
+  return resultado.insertId;
+}
+
+async function getMovimientosEfectivo(turno_id) {
+  const [filas] = await conection.query(
+    `SELECT id, tipo, motivo, valor, registrado_por, creado_en
+     FROM movimientos_efectivo WHERE turno_id = ? ORDER BY id`,
+    [turno_id],
+  );
+  return filas;
+}
+
+// false si ese movimiento no existe o no es de ese turno
+async function borrarMovimientoEfectivo(turno_id, id) {
+  const [resultado] = await conection.query("DELETE FROM movimientos_efectivo WHERE id = ? AND turno_id = ?", [id, turno_id]);
   return resultado.affectedRows === 1;
 }
 
@@ -545,6 +574,9 @@ module.exports = {
   getGastos,
   borrarGasto,
   borrarGastoSinTurno,
+  agregarMovimientoEfectivo,
+  getMovimientosEfectivo,
+  borrarMovimientoEfectivo,
   getCategoriaActivaPorNombre,
   getBorrador,
   guardarBorrador,

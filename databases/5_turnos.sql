@@ -40,6 +40,9 @@ CREATE TABLE IF NOT EXISTS `turnos` (
   `gastos_tarjeta` decimal(12,2) DEFAULT NULL,
   `gastos_transferencia` decimal(12,2) DEFAULT NULL,
   `gastos_cantidad` int(11) DEFAULT NULL,
+  `retiros_efectivo` decimal(12,2) DEFAULT NULL,
+  `ingresos_efectivo` decimal(12,2) DEFAULT NULL,
+  `movimientos_efectivo_cantidad` int(11) DEFAULT NULL,
   `devoluciones_apartadas` decimal(12,2) DEFAULT NULL,
   `devoluciones_apartadas_cantidad` int(11) DEFAULT NULL,
   `borrador_cierre` json DEFAULT NULL,
@@ -97,6 +100,19 @@ CREATE TABLE IF NOT EXISTS `gastos` (
 
 -- Gastos fijos (arriendo, nomina, servicios): los define el ADMIN con su periodicidad y los reportes
 -- los reparten por dia. No tocan la caja de ningun turno.
+CREATE TABLE IF NOT EXISTS `movimientos_efectivo` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `turno_id` bigint(20) NOT NULL,
+  `tipo` enum('RETIRO','INGRESO') NOT NULL,
+  `motivo` varchar(255) NOT NULL,
+  `valor` decimal(12,2) NOT NULL CHECK (`valor` > 0),
+  `registrado_por` varchar(100) NOT NULL,
+  `creado_en` timestamp NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  KEY `idx_mov_efectivo_turno` (`turno_id`),
+  CONSTRAINT `fk_mov_efectivo_turno` FOREIGN KEY (`turno_id`) REFERENCES `turnos` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
 CREATE TABLE IF NOT EXISTS `gastos_fijos` (
   `id` bigint(20) NOT NULL AUTO_INCREMENT,
   `nombre` varchar(80) NOT NULL,

@@ -69,6 +69,9 @@ function darFormato(fila) {
     gastos_tarjeta: numero(fila.gastos_tarjeta),
     gastos_transferencia: numero(fila.gastos_transferencia),
     gastos_cantidad: numero(fila.gastos_cantidad),
+    retiros_efectivo: numero(fila.retiros_efectivo),
+    ingresos_efectivo: numero(fila.ingresos_efectivo),
+    movimientos_efectivo_cantidad: numero(fila.movimientos_efectivo_cantidad),
     devoluciones_apartadas: numero(fila.devoluciones_apartadas),
     devoluciones_apartadas_cantidad: numero(fila.devoluciones_apartadas_cantidad),
     borrador_guardado_en: fila.borrador_actualizado_en || null,
@@ -198,12 +201,15 @@ const devuelto = (resumen, metodo) =>
   Number(resumen.devoluciones?.por_metodo?.[metodo]?.total || 0);
 
 // Lo que debería haber en la caja: las ventas en efectivo, más la base si el conteo la incluye,
-// menos el efectivo que se devolvió a clientes y el que salió en gastos durante el turno
-const efectivoEsperado = (turno, resumen, incluyeBase, gastos) =>
+// menos el efectivo que se devolvió a clientes y el que salió en gastos durante el turno,
+// menos los retiros y más los ingresos de efectivo anotados en el turno
+const efectivoEsperado = (turno, resumen, incluyeBase, gastos, movimientos) =>
   Number(resumen.por_metodo?.EFECTIVO?.total || 0) +
   (incluyeBase ? Number(turno.base_efectivo) : 0) -
   devuelto(resumen, "EFECTIVO") -
-  Number(gastos?.por_metodo?.EFECTIVO?.total || 0);
+  Number(gastos?.por_metodo?.EFECTIVO?.total || 0) -
+  Number(movimientos?.retiros?.total || 0) +
+  Number(movimientos?.ingresos?.total || 0);
 
 // Lo que dejó en la caja el último turno cerrado (esa es la base que debería haber al abrir)
 async function infoApertura() {
@@ -261,6 +267,25 @@ async function resumenGastos(turno_id) {
     por_metodo,
     lista,
   };
+}
+
+// Retiros e ingresos de efectivo del turno: { cantidad, retiros, ingresos, neto, lista }
+async function resumenMovimientosEfectivo(turno_id) {
+  const lista = (await turnosModel.getMovimientosEfectivo(turno_id)).map((m) => ({
+    id: Number(m.id),
+    tipo: m.tipo,
+    motivo: m.motivo,
+    valor: Number(m.valor),
+    registrado_por: m.registrado_por,
+    creado_en: m.creado_en,
+  }));
+  const suma = (tipo) => {
+    const filas = lista.filter((m) => m.tipo === tipo);
+    return { total: filas.reduce((s, m) => s + m.valor, 0), cantidad: filas.length };
+  };
+  const retiros = suma("RETIRO");
+  const ingresos = suma("INGRESO");
+  return { cantidad: lista.length, retiros, ingresos, neto: ingresos.total - retiros.total, lista };
 }
 
 // Texto opcional de hasta MAX_NOTAS caracteres: devuelve { texto } o { error }
@@ -330,6 +355,7 @@ router.get("/turnos/actual/cuadre", async (req, res) => {
 
     const resumen = await obtenerResumenDeTurno(turno.id, req.headers.authorization);
     const gastos = await resumenGastos(turno.id);
+    const movimientos = await resumenMovimientosEfectivo(turno.id);
     const porEntregar = await obtenerPorEntregar(req.headers.authorization);
 
     res.json({
@@ -337,10 +363,11 @@ router.get("/turnos/actual/cuadre", async (req, res) => {
       resumen,
       comprobantes: await resumenComprobantes(turno.id),
       gastos,
+      movimientos_efectivo: movimientos,
       por_entregar: porEntregar,
       borrador: await turnosModel.getBorrador(turno.id),
-      esperado_con_base: efectivoEsperado(turno, resumen, true, gastos),
-      esperado_sin_base: efectivoEsperado(turno, resumen, false, gastos),
+      esperado_con_base: efectivoEsperado(turno, resumen, true, gastos, movimientos),
+      esperado_sin_base: efectivoEsperado(turno, resumen, false, gastos, movimientos),
     });
   } catch (error) {
     responderError(res, error, "Error al calcular el cuadre del turno");
@@ -512,6 +539,83 @@ router.delete("/turnos/actual/gastos/:id", async (req, res) => {
     res.json(await resumenGastos(turno.id));
   } catch (error) {
     responderError(res, error, "Error al borrar el gasto");
+  }
+});
+
+// =====================================
+// Retiros e ingresos de efectivo de mi turno abierto: plata que sale de la caja (ej. el jefe
+// saca dinero) o que entra a ella (ej. un aporte para dar cambio). Siempre con motivo. No son
+// gastos ni ventas: solo mueven el efectivo esperado del cuadre.
+// =====================================
+const TIPOS_EFECTIVO = ["RETIRO", "INGRESO"];
+const MAX_MOVIMIENTOS_EFECTIVO = 200;
+
+router.get("/turnos/actual/efectivo", async (req, res) => {
+  try {
+    const turno = await turnosModel.getTurnoAbierto(req.usuario.sub);
+    if (!turno) return res.status(404).json({ error: "No tienes un turno abierto" });
+    res.json(await resumenMovimientosEfectivo(turno.id));
+  } catch (error) {
+    responderError(res, error, "Error al consultar los movimientos de efectivo");
+  }
+});
+
+router.post("/turnos/actual/efectivo", async (req, res) => {
+  try {
+    const { tipo, motivo, valor } = req.body || {};
+
+    if (!TIPOS_EFECTIVO.includes(tipo)) {
+      return res.status(400).json({ error: `El tipo debe ser uno de: ${TIPOS_EFECTIVO.join(", ")}` });
+    }
+    const texto = typeof motivo === "string" ? motivo.trim() : "";
+    if (texto.length < MIN_MOTIVO_GASTO || texto.length > MAX_NOTAS) {
+      return res.status(400).json({
+        error: `Escribe el motivo (entre ${MIN_MOTIVO_GASTO} y ${MAX_NOTAS} caracteres)`,
+      });
+    }
+    const pesos = aPesos(valor);
+    if (!(pesos > 0 && pesos <= MAX_PESOS)) {
+      return res.status(400).json({
+        error: "El valor debe ser un entero en pesos (sin decimales) mayor que cero",
+      });
+    }
+
+    const turno = await turnosModel.getTurnoAbierto(req.usuario.sub);
+    if (!turno) return res.status(404).json({ error: "No tienes un turno abierto" });
+
+    const actuales = await turnosModel.getMovimientosEfectivo(turno.id);
+    if (actuales.length >= MAX_MOVIMIENTOS_EFECTIVO) {
+      return res.status(409).json({
+        error: `Un turno no puede tener más de ${MAX_MOVIMIENTOS_EFECTIVO} retiros e ingresos`,
+      });
+    }
+
+    await turnosModel.agregarMovimientoEfectivo(turno.id, {
+      tipo,
+      motivo: texto,
+      valor: pesos,
+      registrado_por: nombreDe(req.usuario),
+    });
+    res.status(201).json(await resumenMovimientosEfectivo(turno.id));
+  } catch (error) {
+    responderError(res, error, "Error al registrar el movimiento de efectivo");
+  }
+});
+
+router.delete("/turnos/actual/efectivo/:id", async (req, res) => {
+  try {
+    const id = validarId(req.params.id);
+    if (!id) return res.status(400).json({ error: "Id de movimiento inválido" });
+
+    const turno = await turnosModel.getTurnoAbierto(req.usuario.sub);
+    if (!turno) return res.status(404).json({ error: "No tienes un turno abierto" });
+
+    if (!(await turnosModel.borrarMovimientoEfectivo(turno.id, id))) {
+      return res.status(404).json({ error: "Movimiento no encontrado" });
+    }
+    res.json(await resumenMovimientosEfectivo(turno.id));
+  } catch (error) {
+    responderError(res, error, "Error al borrar el movimiento de efectivo");
   }
 });
 
@@ -747,9 +851,10 @@ async function cerrarElTurno(req, res, turno) {
   const resumen = await obtenerResumenDeTurno(turno.id, req.headers.authorization);
 
   const gastos = await resumenGastos(turno.id);
+  const movimientos = await resumenMovimientosEfectivo(turno.id);
   const porEntregar = await obtenerPorEntregar(req.headers.authorization);
 
-  const esperado = efectivoEsperado(turno, resumen, incluyeBase, gastos);
+  const esperado = efectivoEsperado(turno, resumen, incluyeBase, gastos, movimientos);
   const contado = resultado.total;
   const comprobantes = await resumenComprobantes(turno.id);
 
@@ -778,6 +883,9 @@ async function cerrarElTurno(req, res, turno) {
     gastos_tarjeta: gastos.por_metodo.TARJETA.total,
     gastos_transferencia: gastos.por_metodo.TRANSFERENCIA.total,
     gastos_cantidad: gastos.cantidad,
+    retiros_efectivo: movimientos.retiros.total,
+    ingresos_efectivo: movimientos.ingresos.total,
+    movimientos_efectivo_cantidad: movimientos.cantidad,
     devoluciones_apartadas: porEntregar.total,
     devoluciones_apartadas_cantidad: porEntregar.cantidad,
     conteo_cierre: resultado.conteo,
@@ -884,6 +992,25 @@ router.get("/turnos/:id/gastos", async (req, res) => {
     res.json(await resumenGastos(turno.id));
   } catch (error) {
     responderError(res, error, "Error al consultar los gastos");
+  }
+});
+
+// Retiros e ingresos de efectivo de un turno: el ADMIN ve cualquiera; un cajero, solo los suyos
+router.get("/turnos/:id/efectivo", async (req, res) => {
+  try {
+    const id = validarId(req.params.id);
+    if (!id) return res.status(400).json({ error: "Id de turno inválido" });
+
+    const turno = await turnosModel.getTurnoById(id);
+    if (!turno) return res.status(404).json({ error: "Turno no encontrado" });
+
+    if (req.usuario.rol !== "ADMIN" && String(turno.usuario_id) !== String(req.usuario.sub)) {
+      return res.status(403).json({ error: "No tienes permiso para ver este turno" });
+    }
+
+    res.json(await resumenMovimientosEfectivo(turno.id));
+  } catch (error) {
+    responderError(res, error, "Error al consultar los movimientos de efectivo");
   }
 });
 

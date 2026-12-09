@@ -1374,11 +1374,41 @@ if ($invBase.Status -eq 0) {
     Check "un insumo nuevo empieza agotado y en cero" (($ic.Data.estado -eq "AGOTADO") -and ([decimal]$ic.Data.stock -eq 0))
 
     # compra con costo
-    Check "una entrada con cantidad 0 -> 400" ((Invoke-Api "POST" "$InventarioUrl/inventario/entradas" @{ insumo_id = $idC; cantidad = 0; costo_total = 100 } $token $null).Status -eq 400)
-    Check "una entrada con texto en la cantidad -> 400" ((Invoke-Api "POST" "$InventarioUrl/inventario/entradas" @{ insumo_id = $idC; cantidad = "abc"; costo_total = 100 } $token $null).Status -eq 400)
-    $en = Invoke-Api "POST" "$InventarioUrl/inventario/entradas" @{ insumo_id = $idC; cantidad = 10; costo_total = 150000; nota = "Prueba automatica" } $token $null
+    Check "una entrada con cantidad 0 -> 400" ((Invoke-Api "POST" "$InventarioUrl/inventario/entradas" @{ insumo_id = $idC; cantidad = 0; costo_total = 100; pago = "FUERA_DE_CAJA" } $token $null).Status -eq 400)
+    Check "una entrada con texto en la cantidad -> 400" ((Invoke-Api "POST" "$InventarioUrl/inventario/entradas" @{ insumo_id = $idC; cantidad = "abc"; costo_total = 100; pago = "FUERA_DE_CAJA" } $token $null).Status -eq 400)
+    $en = Invoke-Api "POST" "$InventarioUrl/inventario/entradas" @{ insumo_id = $idC; cantidad = 10; costo_total = 150000; pago = "FUERA_DE_CAJA"; nota = "Prueba automatica" } $token $null
     Check "entrada de 10 kg por 150000 -> 201 y stock 10" (($en.Status -eq 201) -and ([decimal]$en.Data.despues -eq 10)) ("estado " + $en.Status + " " + $en.Text)
     Check "el costo promedio queda en 15000 por kg" ([decimal]$en.Data.insumo.costo_promedio -eq 15000) ($en.Text)
+
+    # la compra cuenta como gasto (turnos): sin turno si no salio de la caja, del turno si salio de ella
+    Check "una entrada sin decir como se pago -> 400" ((Invoke-Api "POST" "$InventarioUrl/inventario/entradas" @{ insumo_id = $idC; cantidad = 1; costo_total = 100 } $token $null).Status -eq 400)
+    Check "una entrada con forma de pago desconocida -> 400" ((Invoke-Api "POST" "$InventarioUrl/inventario/entradas" @{ insumo_id = $idC; cantidad = 1; costo_total = 100; pago = "CHEQUE" } $token $null).Status -eq 400)
+    Check "pagada de la caja y sin costo -> 400" ((Invoke-Api "POST" "$InventarioUrl/inventario/entradas" @{ insumo_id = $idC; cantidad = 1; pago = "CAJA" } $token $null).Status -eq 400)
+    Check "costo con decimales o en cero -> 400" (((Invoke-Api "POST" "$InventarioUrl/inventario/entradas" @{ insumo_id = $idC; cantidad = 1; costo_total = 10.5; pago = "CAJA" } $token $null).Status -eq 400) -and ((Invoke-Api "POST" "$InventarioUrl/inventario/entradas" @{ insumo_id = $idC; cantidad = 1; costo_total = 0; pago = "CAJA" } $token $null).Status -eq 400))
+    Check "esa entrada quedo anotada como gasto sin turno" (($en.Data.gasto.estado -eq "SIN_TURNO") -and ($en.Data.gasto.gasto_id -gt 0)) ($en.Text)
+    $hoyG = (Get-Date).ToString("yyyy-MM-dd")
+    $rg = Invoke-Api "GET" "$TurnosUrl/gastos/resumen?desde=$hoyG&hasta=$hoyG" $null $token $null
+    $gMio = @($rg.Data.lista) | Where-Object { $_.motivo -like "*$nCarne*" } | Select-Object -First 1
+    Check "el gasto sale en las estadisticas, fuera de caja y con la categoria de proveedores" (($null -ne $gMio) -and ($null -eq $gMio.turno_id) -and ([decimal]$gMio.valor -eq 150000) -and ($gMio.categoria -eq "Proveedores e insumos")) ($rg.Text)
+    $tAdmin = (Invoke-Api "GET" "$TurnosUrl/turnos/actual" $null $token $null).Data.turno
+    # otro insumo de prueba para no mover el stock de la carne (las pruebas de abajo cuentan con 10 kg)
+    $igr = Invoke-Api "POST" "$InventarioUrl/inventario/insumos" @{ nombre = "ZZ Prueba gasto $suf"; unidad = "kg"; tipo = "COMPRADO" } $token $null
+    $idG = if ($igr.Status -eq 201) { [int]$igr.Data.id } else { $idC }
+    $ec = Invoke-Api "POST" "$InventarioUrl/inventario/entradas" @{ insumo_id = $idG; cantidad = 1; costo_total = 15000; pago = "CAJA"; nota = "Prueba automatica" } $token $null
+    $estEsperado = if ($tAdmin) { "TURNO" } else { "SIN_TURNO" }
+    Check "pagada de la caja: gasto del turno si hay turno abierto, y si no sin turno" (($ec.Status -eq 201) -and ($ec.Data.gasto.estado -eq $estEsperado)) ("estado " + $ec.Status + " " + $ec.Text)
+    $esv = Invoke-Api "POST" "$InventarioUrl/inventario/entradas" @{ insumo_id = $idG; cantidad = 1; pago = "FUERA_DE_CAJA"; nota = "Prueba automatica" } $token $null
+    if ($tAdmin) {
+      Check "sin costo y fuera de la caja (con turno abierto) -> 201, sin gasto y el costo promedio no cambia" (($esv.Status -eq 201) -and ($esv.Data.gasto.estado -eq "NINGUNO") -and ([decimal]$esv.Data.insumo.costo_promedio -eq [decimal]$ec.Data.insumo.costo_promedio)) ("estado " + $esv.Status + " " + $esv.Text)
+    } else {
+      Check "sin costo y sin turno abierto -> 400 (la compra no se pierde de los gastos)" ($esv.Status -eq 400) ("estado " + $esv.Status + " " + $esv.Text)
+    }
+    if ($gMio) {
+      Check "sin token no se quita un gasto -> 401" ((Invoke-Api "DELETE" "$TurnosUrl/gastos/sin-turno/$($gMio.id)" $null $null $null).Status -eq 401)
+      Check "quitar un gasto sin turno (ADMIN) -> 200" ((Invoke-Api "DELETE" "$TurnosUrl/gastos/sin-turno/$($gMio.id)" $null $token $null).Status -eq 200)
+      Check "quitarlo otra vez -> 404" ((Invoke-Api "DELETE" "$TurnosUrl/gastos/sin-turno/$($gMio.id)" $null $token $null).Status -eq 404)
+    }
+    Check "las compras de inventario no se anotan solas desde fuera: /gastos/de-compra sin clave interna -> 403" ((Invoke-Api "POST" "$TurnosUrl/gastos/de-compra" @{ motivo = "Compra de prueba"; valor = 1000; desde_caja = $false } $token $null).Status -eq 403)
 
     # produccion: 4 kg -> 20 bolsas de 150 g
     $pr = Invoke-Api "POST" "$InventarioUrl/inventario/producciones" @{ origen_id = $idC; cantidad_usada = 4; resultado_id = $idB; cantidad_obtenida = 20; peso_por_unidad = 0.15 } $token $null
@@ -1480,7 +1510,7 @@ if ($invBase.Status -eq 0) {
       Check "eliminar un insumo que nunca se uso -> 200 y se borra" (($dl.Status -eq 200) -and ($dl.Data.eliminado -eq $true) -and (@((Invoke-Api "GET" "$InventarioUrl/inventario/insumos?todos=1" $null $token $null).Data | Where-Object { [int]$_.id -eq $idB1 }).Count -eq 0)) ("estado " + $dl.Status + " " + $dl.Text)
       Check "eliminarlo otra vez -> 404" ((Invoke-Api "DELETE" "$InventarioUrl/inventario/insumos/$idB1" $null $token $null).Status -eq 404)
       Check "eliminar con un id mal escrito -> 400" ((Invoke-Api "DELETE" "$InventarioUrl/inventario/insumos/abc" $null $token $null).Status -eq 400)
-      $null = Invoke-Api "POST" "$InventarioUrl/inventario/entradas" @{ insumo_id = $idB2; cantidad = 2; costo_total = 4000; nota = "prueba de archivar" } $token $null
+      $null = Invoke-Api "POST" "$InventarioUrl/inventario/entradas" @{ insumo_id = $idB2; cantidad = 2; costo_total = 4000; pago = "FUERA_DE_CAJA"; nota = "prueba de archivar" } $token $null
       $la = Invoke-Api "GET" "$InventarioUrl/inventario/insumos" $null $token $null
       Check "con una compra, la lista marca que ya tiene movimientos" ((@($la.Data | Where-Object { [int]$_.id -eq $idB2 })[0].tiene_movimientos) -eq $true)
       Check "cambiar la unidad de uno con movimientos -> 409" ((Invoke-Api "PATCH" "$InventarioUrl/inventario/insumos/$idB2" @{ unidad = "litro" } $token $null).Status -eq 409)
@@ -1767,6 +1797,8 @@ if ($script:gastosProbados) {
 }
 if ($script:inventarioProbado) {
   # Insumos de prueba del inventario (nombre "ZZ Prueba ...") con todo lo que cuelga de ellos
+  # Gastos que dejaron las compras de prueba (el motivo lleva el nombre del insumo); los de un turno se van con su turno
+  $sql += "DELETE FROM turnos.gastos WHERE motivo LIKE 'Compra de inventario:%ZZ Prueba%';"
   $sql += "DELETE FROM inventario.consumos WHERE referencia IN (SELECT referencia FROM inventario.movimientos WHERE referencia IS NOT NULL AND insumo_id IN (SELECT id FROM inventario.insumos WHERE nombre LIKE 'ZZ Prueba%'));"
   $sql += "DELETE FROM inventario.recetas WHERE insumo_id IN (SELECT id FROM inventario.insumos WHERE nombre LIKE 'ZZ Prueba%');"
   $sql += "DELETE FROM inventario.movimientos WHERE insumo_id IN (SELECT id FROM inventario.insumos WHERE nombre LIKE 'ZZ Prueba%');"

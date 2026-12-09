@@ -11,6 +11,7 @@ import {
   registrarConteo,
   obtenerHistorial,
 } from "../../API/inventarioApi";
+import { obtenerTurnoActual } from "../../API/turnosApi";
 import { formatoPesos, mensajeDe } from "../../utils/formato";
 import { formatoCantidad, leerCantidad, soloCantidad, NOMBRES_MOVIMIENTO } from "../../utils/inventario";
 
@@ -216,16 +217,78 @@ export function ModalEditarInsumo({ insumo, onCerrar, onGuardado }) {
 }
 
 // ---------- Dar ingreso (compra) ----------
+// Cómo se pagó: de ahí sale el gasto. Todo lo que tiene valor queda como gasto; si salió de la caja
+// (o se pagó con tarjeta / transferencia) cuenta en el turno abierto, y si no, queda sin turno.
+const FORMAS_DE_PAGO = [
+  { clave: "CAJA", nombre: "Efectivo de la caja" },
+  { clave: "TARJETA", nombre: "Tarjeta" },
+  { clave: "TRANSFERENCIA", nombre: "Transferencia" },
+  { clave: "FUERA_DE_CAJA", nombre: "No salió de la caja", ayuda: "Lo pagó el jefe o ya venía pago" },
+];
+
+function textoDeGasto(pago, turnoAbierto) {
+  if (pago === "CAJA") {
+    return turnoAbierto === false
+      ? "No tienes un turno abierto: quedará como gasto sin turno y no cambiará ninguna caja."
+      : "Se anota como gasto de tu turno y baja el efectivo esperado de la caja.";
+  }
+  if (pago === "TARJETA" || pago === "TRANSFERENCIA") {
+    return turnoAbierto === false
+      ? "No tienes un turno abierto: quedará como gasto sin turno y no cambiará ninguna caja."
+      : "Se anota como gasto de tu turno; no cambia el efectivo de la caja.";
+  }
+  return "Queda como gasto fuera de la caja: cuenta en Ventas y gastos pero no cambia el cuadre de ningún turno.";
+}
+
 export function ModalEntrada({ insumo, onCerrar, onGuardado }) {
   const [cantidad, setCantidad] = useState("");
   const [costo, setCosto] = useState("");
   const [nota, setNota] = useState("");
+  const [pago, setPago] = useState("CAJA");
+  // undefined = consultando o no se pudo saber, null = sin turno abierto, objeto = turno abierto
+  const [turno, setTurno] = useState(undefined);
   const n = leerCantidad(cantidad);
-  const listo = !Number.isNaN(n) && n > 0 && costo !== "";
+  const fueraDeCaja = pago === "FUERA_DE_CAJA";
+  const sinTurno = turno === null;
+  const costoNum = costo === "" ? null : Number(costo);
+  // El costo es obligatorio salvo con "No salió de la caja" y un turno abierto
+  const costoOk = costoNum === null ? fueraDeCaja && !sinTurno : costoNum > 0;
+  const listo = !Number.isNaN(n) && n > 0 && costoOk;
+
+  useEffect(() => {
+    let vivo = true;
+    obtenerTurnoActual()
+      .then((t) => {
+        if (!vivo) return;
+        setTurno(t || null);
+        // Sin turno no hay caja de donde salga el dinero
+        if (!t) setPago("FUERA_DE_CAJA");
+      })
+      .catch(() => {});
+    return () => {
+      vivo = false;
+    };
+  }, []);
 
   const [{ ocupado, error }, enviar] = useEnvio(
-    () => registrarEntrada({ insumo_id: insumo.id, cantidad, costo_total: costo, nota: nota || undefined }),
-    (r) => onGuardado(`Ingresaron ${formatoCantidad(n)} ${insumo.unidad} de ${insumo.nombre}. Ahora hay ${formatoCantidad(r.despues)}.`),
+    () =>
+      registrarEntrada({
+        insumo_id: insumo.id,
+        cantidad,
+        pago,
+        costo_total: costo === "" ? undefined : costo,
+        nota: nota || undefined,
+      }),
+    (r) => {
+      const base = `Ingresaron ${formatoCantidad(n)} ${insumo.unidad} de ${insumo.nombre}. Ahora hay ${formatoCantidad(r.despues)}.`;
+      const g = r.gasto || {};
+      let gasto = "";
+      if (g.estado === "TURNO") gasto = " Quedó como gasto de tu turno.";
+      else if (g.estado === "SIN_TURNO") gasto = g.aviso ? ` ${g.aviso}` : " Quedó como gasto fuera de la caja.";
+      else if (g.estado === "ERROR") gasto = ` ${g.aviso}`;
+      else if (g.estado === "NINGUNO") gasto = " No se anotó ningún gasto y el costo del insumo no cambió.";
+      onGuardado(base + gasto);
+    },
   );
 
   return (
@@ -244,7 +307,35 @@ export function ModalEntrada({ insumo, onCerrar, onGuardado }) {
             aria-label="Cantidad que llegó"
           />
         </Etiqueta>
-        <Etiqueta texto="¿Cuánto pagaste en total?" ayuda="Sirve para calcular el costo de cada plato. Si fue un regalo, pon 0.">
+        <fieldset className="space-y-1.5">
+          <legend className="text-sm font-semibold text-slate-700">¿Cómo se pagó?</legend>
+          {FORMAS_DE_PAGO.map((f) => (
+            <label key={f.clave} className="flex cursor-pointer items-start gap-2 text-sm text-slate-700">
+              <input
+                type="radio"
+                name="pago-entrada"
+                value={f.clave}
+                checked={pago === f.clave}
+                onChange={() => setPago(f.clave)}
+                className="mt-0.5"
+              />
+              <span>
+                {f.nombre}
+                {f.ayuda && <span className="block text-xs text-slate-400">{f.ayuda}</span>}
+              </span>
+            </label>
+          ))}
+        </fieldset>
+        <Etiqueta
+          texto={fueraDeCaja ? "¿Cuánto costó? (opcional)" : "¿Cuánto pagaste en total?"}
+          ayuda={
+            fueraDeCaja
+              ? sinTurno
+                ? "No hay un turno abierto: escribe cuánto costó para que la compra quede anotada como gasto."
+                : "Si lo sabes, ponlo: cuenta como gasto y sirve para el costo de cada plato. Vacío (por ejemplo si fue un regalo): el costo del insumo no cambia y no se anota gasto."
+              : "Cuenta como gasto y sirve para calcular el costo de cada plato."
+          }
+        >
           <input
             value={costo}
             onChange={(e) => setCosto(e.target.value.replace(/\D/g, ""))}
@@ -253,7 +344,10 @@ export function ModalEntrada({ insumo, onCerrar, onGuardado }) {
             aria-label="Costo total"
           />
         </Etiqueta>
-        {listo && n > 0 && <p className="text-sm text-slate-400">= {formatoPesos(Math.round(Number(costo) / n))} por {insumo.unidad}</p>}
+        {costoNum > 0 && n > 0 && (
+          <p className="text-sm text-slate-400">= {formatoPesos(Math.round(costoNum / n))} por {insumo.unidad}</p>
+        )}
+        {(costoNum > 0 || !fueraDeCaja) && <p className="text-xs text-slate-500">{textoDeGasto(pago, !sinTurno)}</p>}
         <Etiqueta texto="Nota (opcional)" ayuda="Proveedor, factura...">
           <input value={nota} onChange={(e) => setNota(e.target.value)} maxLength={255} className={campo} />
         </Etiqueta>

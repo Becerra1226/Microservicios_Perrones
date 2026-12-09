@@ -1,4 +1,6 @@
-import { formatoPesos } from "../../../utils/formato";
+import { useState } from "react";
+import { formatoPesos, mensajeDe } from "../../../utils/formato";
+import { quitarGastoSinTurno } from "../../../API/gastosApi";
 import { nombreDeMetodo } from "../../../utils/metodosPago";
 import {
   COLOR_VARIABLES,
@@ -27,7 +29,7 @@ export function Leyenda() {
     <p className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">
       <span className="flex items-center gap-1.5">
         <span className="inline-block h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: COLOR_VARIABLES }} />
-        Variables (los que se anotan en el turno)
+        Variables (los del turno y las compras de inventario)
       </span>
       <span className="flex items-center gap-1.5">
         <span className="inline-block h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: COLOR_FIJOS }} />
@@ -85,12 +87,55 @@ export function PorCategoria({ resumen, ventasNetas = null }) {
   );
 }
 
-export function ListaDeGastos({ resumen }) {
+// Un gasto sin turno (compra de inventario fuera de la caja) se puede quitar si se anotó mal;
+// los de un turno se quitan desde ese turno. Pide confirmar antes de quitarlo.
+function QuitarGasto({ gasto, onQuitado }) {
+  const [paso, setPaso] = useState("inicio"); // inicio | confirmar | quitando
+  const [error, setError] = useState("");
+  const quitar = async () => {
+    setPaso("quitando");
+    setError("");
+    try {
+      await quitarGastoSinTurno(gasto.id);
+      onQuitado();
+    } catch (err) {
+      setError(mensajeDe(err));
+      setPaso("inicio");
+    }
+  };
+  if (paso === "inicio") {
+    return (
+      <span className="block">
+        <button
+          type="button"
+          onClick={() => setPaso("confirmar")}
+          aria-label={`Quitar el gasto ${gasto.motivo}`}
+          className="cursor-pointer text-xs font-semibold text-red-600 hover:underline"
+        >
+          Quitar
+        </button>
+        {error && <span className="block text-xs text-red-600">{error}</span>}
+      </span>
+    );
+  }
+  return (
+    <span className="flex items-center justify-end gap-2 text-xs">
+      <button type="button" onClick={quitar} disabled={paso === "quitando"} className="cursor-pointer font-bold text-red-600 hover:underline disabled:opacity-50">
+        {paso === "quitando" ? "Quitando..." : "Sí, quitar"}
+      </button>
+      <button type="button" onClick={() => setPaso("inicio")} disabled={paso === "quitando"} className="cursor-pointer text-slate-500 hover:underline disabled:opacity-50">
+        No
+      </button>
+    </span>
+  );
+}
+
+export function ListaDeGastos({ resumen, onQuitado }) {
   if (resumen.lista.length === 0) return null;
   return (
     <details className="rounded-xl border border-slate-200 bg-white p-4">
       <summary className="cursor-pointer text-sm font-semibold text-slate-700">
-        Ver los gastos anotados en los turnos ({resumen.variables.cantidad})
+        Ver los gastos variables anotados ({resumen.variables.cantidad})
       </summary>
       <div className="mt-3 overflow-x-auto">
         <table className="w-full text-left text-sm">
@@ -102,6 +147,7 @@ export function ListaDeGastos({ resumen }) {
               <th className="py-1.5 pr-3">Pago</th>
               <th className="py-1.5 pr-3">Anotó</th>
               <th className="py-1.5 text-right">Valor</th>
+              <th className="py-1.5 pl-3"><span className="sr-only">Acciones</span></th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -110,9 +156,10 @@ export function ListaDeGastos({ resumen }) {
                 <td className="py-1.5 pr-3 whitespace-nowrap text-slate-500">{etiquetaFecha(String(g.creado_en).slice(0, 10))}</td>
                 <td className="py-1.5 pr-3 text-slate-800">{g.motivo}</td>
                 <td className="py-1.5 pr-3 text-slate-500">{g.categoria || "—"}</td>
-                <td className="py-1.5 pr-3 text-slate-500">{nombreDeMetodo(g.metodo_pago)}</td>
+                <td className="py-1.5 pr-3 text-slate-500">{g.turno_id === null ? "Fuera de caja" : nombreDeMetodo(g.metodo_pago)}</td>
                 <td className="py-1.5 pr-3 text-slate-500">{g.registrado_por}</td>
                 <td className="py-1.5 text-right font-semibold tabular-nums text-slate-900">{formatoPesos(g.valor)}</td>
+                <td className="py-1.5 pl-3 text-right">{g.turno_id === null && <QuitarGasto gasto={g} onQuitado={onQuitado} />}</td>
               </tr>
             ))}
           </tbody>

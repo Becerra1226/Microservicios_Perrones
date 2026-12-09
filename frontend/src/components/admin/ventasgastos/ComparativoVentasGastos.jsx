@@ -226,6 +226,7 @@ function VentasPorMetodo({ ventas, ventasAnt }) {
 function ComparativoVentasGastos({ desde, hasta }) {
   const [estado, setEstado] = useState({ cargando: true, error: "", datos: null });
   const [eleccion, setEleccion] = useState(null); // "dia" | "semana" | null (lo decide el largo del rango)
+  const [recarga, setRecarga] = useState(0); // sube al quitar un gasto: vuelve a pedir los datos
 
   useEffect(() => {
     let activo = true;
@@ -248,7 +249,7 @@ function ComparativoVentasGastos({ desde, hasta }) {
       activo = false;
       clearTimeout(carga);
     };
-  }, [desde, hasta]);
+  }, [desde, hasta, recarga]);
 
   const { cargando, error, datos } = estado;
 
@@ -297,7 +298,7 @@ function ComparativoVentasGastos({ desde, hasta }) {
             <Tarjeta
               titulo="Gastos"
               valor={formatoPesos(gastos.total)}
-              detalle={cambioGastos ? `${cambioGastos.texto} (${anterior})` : `${gastos.variables.cantidad} anotados en turnos`}
+              detalle={cambioGastos ? `${cambioGastos.texto} (${anterior})` : `${gastos.variables.cantidad} anotados`}
             />
             <Tarjeta
               titulo="Queda"
@@ -312,7 +313,7 @@ function ComparativoVentasGastos({ desde, hasta }) {
             />
           </div>
           <p className="-mt-2 text-xs text-slate-400">
-            Es una cuenta aproximada: no incluye el costo de los insumos ni lo que se paga fuera del sistema.
+            Es una cuenta aproximada: cuenta las compras de inventario que se anotaron con su valor, pero no el costo de los insumos que ya había ni lo que se paga fuera del sistema.
           </p>
 
           <GraficoVentasGastos barras={barras} unidad={unidad} dias={dias.length} onUnidad={setEleccion} />
@@ -336,7 +337,7 @@ function ComparativoVentasGastos({ desde, hasta }) {
               </section>
 
               <PorCategoria resumen={gastos} ventasNetas={ventasNetas} />
-              <ListaDeGastos resumen={gastos} />
+              <ListaDeGastos resumen={gastos} onQuitado={() => setRecarga((n) => n + 1)} />
               <FijosDelPeriodo resumen={gastos} />
             </>
           )}

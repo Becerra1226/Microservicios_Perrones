@@ -44,6 +44,10 @@ export const borrarGastoFijo = (id) => pedir(api.delete(`/gastos/fijos/${id}`), 
 // Estadísticas del rango (AAAA-MM-DD): { desde, hasta, dias, variables: { total, cantidad }, fijos: { total },
 //   total, por_categoria: [{ categoria_id, nombre, variables, fijos, total, anterior }],
 //   por_dia: [{ fecha, variables, fijos, total }], fijos_detalle: [...], anterior: { desde, hasta, total, variables, fijos },
-//   lista: [gastos del turno del rango], lista_completa }
+//   lista: [gastos variables del rango; turno_id null = sin turno], lista_completa }
+// Quita un gasto sin turno (compra de inventario que no salió de la caja, o dada sin turno abierto)
+export const quitarGastoSinTurno = (id) =>
+  pedir(api.delete(`/gastos/sin-turno/${id}`), "No se pudo quitar el gasto");
+
 export const obtenerResumenGastos = (desde, hasta) =>
   pedir(api.get("/gastos/resumen", { params: { desde, hasta } }), "No se pudieron calcular las estadísticas de gastos");

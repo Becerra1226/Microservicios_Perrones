@@ -22,6 +22,11 @@ export const crearInsumo = (cuerpo) => pedir(api.post("/inventario/insumos", cue
 export const actualizarInsumo = (id, cambios) =>
   pedir(api.patch(`/inventario/insumos/${id}`, cambios), "No se pudo actualizar el insumo");
 
+// Eliminar un insumo. Si nunca se usó se borra; si ya tiene historial se archiva (sale de las existencias y se
+// restaura con actualizarInsumo(id, { activo: true })). Si está en alguna receta responde 409.
+// { eliminado, archivado, mensaje, insumo? }
+export const eliminarInsumo = (id) => pedir(api.delete(`/inventario/insumos/${id}`), "No se pudo eliminar el insumo");
+
 // { insumo, movimientos: [{ id, tipo, cantidad (con signo), stock_despues, costo_total, motivo, usuario_nombre, creado_en }] }
 export const obtenerHistorial = (id, filtros = {}) =>
   pedir(api.get(`/inventario/insumos/${id}/movimientos`, { params: filtros }), "No se pudo consultar el historial");

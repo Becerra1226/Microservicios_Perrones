@@ -1,10 +1,11 @@
 import { useState, useEffect, useCallback } from "react";
-import { Loader2, Boxes, Plus, ChefHat, ClipboardList, History, TriangleAlert, RefreshCw } from "lucide-react";
-import { obtenerInsumos, obtenerProducciones } from "../../API/inventarioApi";
+import { Loader2, Boxes, Plus, ChefHat, ClipboardList, History, TriangleAlert, RefreshCw, Pencil } from "lucide-react";
+import { obtenerInsumos, obtenerProducciones, actualizarInsumo } from "../../API/inventarioApi";
 import { formatoPesos, mensajeDe } from "../../utils/formato";
 import { formatoCantidad, ESTADOS_INSUMO } from "../../utils/inventario";
 import {
   ModalNuevoInsumo,
+  ModalEditarInsumo,
   ModalEntrada,
   ModalMerma,
   ModalProduccion,
@@ -90,6 +91,9 @@ function Existencias({ insumos, onVentana }) {
                     <button onClick={() => onVentana({ tipo: "historial", insumo: i })} className={botonChico} aria-label={`Historial de ${i.nombre}`}>
                       <History className="inline h-3.5 w-3.5" /> Historial
                     </button>
+                    <button onClick={() => onVentana({ tipo: "editar", insumo: i })} className={botonChico} aria-label={`Editar ${i.nombre}`}>
+                      <Pencil className="inline h-3.5 w-3.5" /> Editar
+                    </button>
                   </div>
                 </td>
               </tr>
@@ -98,6 +102,64 @@ function Existencias({ insumos, onVentana }) {
         </tbody>
       </table>
     </div>
+  );
+}
+
+// Los insumos archivados (los que ya tenían historial cuando se eliminaron): se ven aquí y se pueden restaurar
+function Archivados({ onRestaurado }) {
+  const [estado, setEstado] = useState({ cargando: true, error: "", lista: [] });
+  const [restaurando, setRestaurando] = useState(null);
+
+  const cargarArchivados = useCallback(async () => {
+    try {
+      const todos = await obtenerInsumos(true);
+      setEstado({ cargando: false, error: "", lista: todos.filter((i) => !i.activo) });
+    } catch (err) {
+      setEstado({ cargando: false, error: mensajeDe(err), lista: [] });
+    }
+  }, []);
+
+  useEffect(() => {
+    const carga = setTimeout(cargarArchivados, 0);
+    return () => clearTimeout(carga);
+  }, [cargarArchivados]);
+
+  const restaurar = async (insumo) => {
+    setRestaurando(insumo.id);
+    try {
+      await actualizarInsumo(insumo.id, { activo: true });
+      onRestaurado(`Insumo restaurado: ${insumo.nombre}`);
+      await cargarArchivados();
+    } catch (err) {
+      setEstado((a) => ({ ...a, error: mensajeDe(err) }));
+    } finally {
+      setRestaurando(null);
+    }
+  };
+
+  const { cargando, error, lista } = estado;
+  return (
+    <section className="space-y-2 rounded-xl border border-slate-200 bg-white p-4">
+      <h3 className="font-bold text-slate-900">Insumos archivados</h3>
+      {cargando && <Loader2 className="h-5 w-5 animate-spin text-slate-400" />}
+      {error && <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div>}
+      {!cargando && !error && lista.length === 0 && <p className="text-sm text-slate-400">No hay insumos archivados.</p>}
+      <ul className="divide-y divide-slate-100 text-sm">
+        {lista.map((i) => (
+          <li key={i.id} className="flex items-center justify-between gap-3 py-2">
+            <span className="min-w-0">
+              <span className="block truncate font-semibold text-slate-800">{i.nombre}</span>
+              <span className="block text-xs text-slate-400">
+                Tenía {formatoCantidad(i.stock)} {i.unidad}
+              </span>
+            </span>
+            <button onClick={() => restaurar(i)} disabled={restaurando === i.id} className={botonChico} aria-label={`Restaurar ${i.nombre}`}>
+              {restaurando === i.id ? "Restaurando..." : "Restaurar"}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -176,6 +238,7 @@ function Inventario() {
   const [pestana, setPestana] = useState("existencias");
   const [ventana, setVentana] = useState(null);
   const [aviso, setAviso] = useState("");
+  const [verArchivados, setVerArchivados] = useState(false);
   // Para que la lista de producciones se vuelva a pedir después de producir
   const [versionProducciones, setVersionProducciones] = useState(0);
 
@@ -286,10 +349,31 @@ function Inventario() {
       </div>
 
       {pestana === "existencias" && <Existencias insumos={insumos} onVentana={setVentana} />}
+      {pestana === "existencias" && (
+        <div className="space-y-3">
+          <button
+            type="button"
+            onClick={() => setVerArchivados((v) => !v)}
+            aria-expanded={verArchivados}
+            className="cursor-pointer text-sm font-semibold text-slate-600 underline hover:text-slate-900"
+          >
+            {verArchivados ? "Ocultar archivados" : "Ver archivados"}
+          </button>
+          {verArchivados && (
+            <Archivados
+              onRestaurado={(mensaje) => {
+                setAviso(mensaje);
+                cargar();
+              }}
+            />
+          )}
+        </div>
+      )}
       {pestana === "producciones" && <Producciones key={versionProducciones} />}
       {pestana === "recetas" && <PestanaRecetas insumos={insumos} onAviso={setAviso} />}
 
       {ventana?.tipo === "nuevo" && <ModalNuevoInsumo onCerrar={cerrar} onGuardado={guardado} />}
+      {ventana?.tipo === "editar" && <ModalEditarInsumo insumo={ventana.insumo} onCerrar={cerrar} onGuardado={guardado} />}
       {ventana?.tipo === "entrada" && <ModalEntrada insumo={ventana.insumo} onCerrar={cerrar} onGuardado={guardado} />}
       {ventana?.tipo === "merma" && <ModalMerma insumo={ventana.insumo} onCerrar={cerrar} onGuardado={guardado} />}
       {ventana?.tipo === "producir" && (

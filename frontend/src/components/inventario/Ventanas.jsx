@@ -3,6 +3,8 @@ import { Loader2 } from "lucide-react";
 import Modal from "../admin/Modal";
 import {
   crearInsumo,
+  actualizarInsumo,
+  eliminarInsumo,
   registrarEntrada,
   registrarMerma,
   registrarProduccion,
@@ -104,6 +106,111 @@ export function ModalNuevoInsumo({ onCerrar, onGuardado }) {
         <MensajeError texto={error} />
         <Pie onCerrar={onCerrar} ocupado={ocupado} listo={listo} texto="Crear insumo" />
       </form>
+    </Modal>
+  );
+}
+
+// ---------- Editar un insumo (y eliminarlo) ----------
+// La unidad solo se cambia mientras el insumo no tenga movimientos: si no, las cantidades que ya se anotaron
+// cambiarían de significado. Eliminar borra el insumo si nunca se usó; si ya tiene historial lo archiva.
+export function ModalEditarInsumo({ insumo, onCerrar, onGuardado }) {
+  const minimoInicial = insumo.minimo > 0 ? String(insumo.minimo).replace(".", ",") : "";
+  const [v, setV] = useState({ nombre: insumo.nombre, unidad: insumo.unidad, minimo: minimoInicial });
+  const [confirmando, setConfirmando] = useState(false);
+  const [eliminando, setEliminando] = useState(false);
+  const [errorEliminar, setErrorEliminar] = useState("");
+  const cambiar = (k) => (e) => setV((a) => ({ ...a, [k]: e.target.value }));
+
+  const minimo = v.minimo === "" ? 0 : leerCantidad(v.minimo);
+  const cambios = {};
+  if (v.nombre.trim() !== insumo.nombre) cambios.nombre = v.nombre;
+  if (v.unidad.trim() !== insumo.unidad) cambios.unidad = v.unidad;
+  if (!Number.isNaN(minimo) && minimo !== insumo.minimo) cambios.minimo = minimo;
+  const listo = v.nombre.trim().length > 0 && v.unidad.trim().length > 0 && !Number.isNaN(minimo) && Object.keys(cambios).length > 0;
+
+  const [{ ocupado, error }, enviar] = useEnvio(
+    () => actualizarInsumo(insumo.id, cambios),
+    (guardado) => onGuardado(`Insumo actualizado: ${guardado.nombre}`),
+  );
+
+  const eliminar = async () => {
+    setEliminando(true);
+    setErrorEliminar("");
+    try {
+      const r = await eliminarInsumo(insumo.id);
+      onGuardado(r.mensaje);
+    } catch (err) {
+      setErrorEliminar(mensajeDe(err));
+      setEliminando(false);
+      setConfirmando(false);
+    }
+  };
+
+  return (
+    <Modal titulo={`Editar ${insumo.nombre}`} onCerrar={onCerrar} ocupado={ocupado || eliminando}>
+      <form onSubmit={enviar} className="space-y-3">
+        <Etiqueta texto="Nombre">
+          <input value={v.nombre} onChange={cambiar("nombre")} maxLength={80} className={campo} autoFocus />
+        </Etiqueta>
+        <div className="grid grid-cols-2 gap-3">
+          <Etiqueta
+            texto="Unidad"
+            ayuda={insumo.tiene_movimientos ? "No se puede cambiar: ya tiene movimientos" : "kg, litro, unidad, bolsa..."}
+          >
+            <input
+              value={v.unidad}
+              onChange={cambiar("unidad")}
+              maxLength={20}
+              disabled={Boolean(insumo.tiene_movimientos)}
+              className={campo}
+            />
+          </Etiqueta>
+          <Etiqueta texto="Avisar cuando quede menos de" ayuda="Vacío = sin aviso">
+            <input
+              value={v.minimo}
+              onChange={(e) => setV((a) => ({ ...a, minimo: soloCantidad(e.target.value) }))}
+              inputMode="decimal"
+              className={campo}
+            />
+          </Etiqueta>
+        </div>
+        <p className="text-xs text-slate-400">
+          {insumo.tipo === "PRODUCIDO" ? "Se produce en la cocina" : "Se compra"}. Lo que hay ({formatoCantidad(insumo.stock)} {insumo.unidad}) se
+          corrige con un conteo, no desde aquí.
+        </p>
+        <MensajeError texto={error || errorEliminar} />
+        <Pie onCerrar={onCerrar} ocupado={ocupado || eliminando} listo={listo} texto="Guardar cambios" />
+      </form>
+      <div className="mt-4 border-t border-slate-100 pt-3 text-sm">
+        {!confirmando ? (
+          <button type="button" onClick={() => setConfirmando(true)} className="cursor-pointer text-slate-500 underline hover:text-red-700">
+            Eliminar este insumo
+          </button>
+        ) : (
+          <div className="space-y-2">
+            <p className="text-slate-600">
+              {insumo.tiene_movimientos
+                ? `Ya tiene historial, así que no se borra: se archiva. Sale de las existencias y de los conteos, pero su historial se conserva y lo restauras desde "Ver archivados".${
+                    insumo.stock > 0 ? ` Lo que hay (${formatoCantidad(insumo.stock)} ${insumo.unidad}) dejará de contarse.` : ""
+                  }`
+                : "Se borra del todo. Hazlo solo si lo creaste por error."}
+            </p>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={eliminar}
+                disabled={eliminando}
+                className="cursor-pointer rounded-lg bg-red-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-red-700 disabled:opacity-50"
+              >
+                {eliminando ? "Eliminando..." : insumo.tiene_movimientos ? "Sí, archivarlo" : "Sí, eliminarlo"}
+              </button>
+              <button type="button" onClick={() => setConfirmando(false)} disabled={eliminando} className={botonSecundario + " !px-3 !py-1.5 text-xs"}>
+                No
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
     </Modal>
   );
 }

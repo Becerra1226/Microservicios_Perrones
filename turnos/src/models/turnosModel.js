@@ -21,7 +21,6 @@ class GastoError extends Error {
   }
 }
 
-const esDuplicado = (error) => error && (error.code === "ER_DUP_ENTRY" || error.errno === 1062);
 
 const COLUMNAS = `id, usuario_id, usuario_nombre, base_efectivo, conteo_apertura,
   base_esperada, diferencia_apertura, nota_apertura,

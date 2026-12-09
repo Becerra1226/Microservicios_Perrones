@@ -1192,6 +1192,27 @@ if (($la.Status -eq 200) -and $la.Data.token) {
           Check "el efectivo esperado descuenta solo el gasto en efectivo (base 0 - 3000)" (([int64]$cg.Data.esperado_con_base -eq -3000) -and ([int64]$cg.Data.gastos.cantidad -eq 2)) ("esperado " + $cg.Data.esperado_con_base)
           Check "el cuadre trae las devoluciones por entregar" ($null -ne $cg.Data.por_entregar)
 
+          # --- retiros e ingresos de efectivo: mueven el efectivo esperado, no son gasto ni venta ---
+          $eUrl = "$TurnosUrl/turnos/actual/efectivo"
+          Check "movimiento sin tipo -> 400" ((Invoke-Api "POST" $eUrl @{ motivo = "Prueba: retiro"; valor = 4000 } $ta2 $null).Status -eq 400)
+          Check "movimiento con un tipo inventado -> 400" ((Invoke-Api "POST" $eUrl @{ tipo = "PRESTAMO"; motivo = "Prueba: retiro"; valor = 4000 } $ta2 $null).Status -eq 400)
+          Check "movimiento sin motivo -> 400" ((Invoke-Api "POST" $eUrl @{ tipo = "RETIRO"; valor = 4000 } $ta2 $null).Status -eq 400)
+          Check "movimiento con motivo de 2 letras -> 400" ((Invoke-Api "POST" $eUrl @{ tipo = "RETIRO"; motivo = "ab"; valor = 4000 } $ta2 $null).Status -eq 400)
+          Check "movimiento de valor 0 -> 400" ((Invoke-Api "POST" $eUrl @{ tipo = "RETIRO"; motivo = "Prueba: retiro"; valor = 0 } $ta2 $null).Status -eq 400)
+          Check "movimiento con decimales -> 400" ((Invoke-Api "POST" $eUrl @{ tipo = "RETIRO"; motivo = "Prueba: retiro"; valor = 10.5 } $ta2 $null).Status -eq 400)
+          Check "sin token no se ven los movimientos -> 401" ((Invoke-Api "GET" $eUrl $null $null $null).Status -eq 401)
+          $m1 = Invoke-Api "POST" $eUrl @{ tipo = "RETIRO"; motivo = "Prueba: retiro del jefe"; valor = 4000 } $ta2 $null
+          Check "retiro de efectivo -> 201" (($m1.Status -eq 201) -and ($m1.Data.cantidad -eq 1) -and ([int64]$m1.Data.retiros.total -eq 4000)) ("estado " + $m1.Status + " " + $m1.Text)
+          $m2 = Invoke-Api "POST" $eUrl @{ tipo = "INGRESO"; motivo = "Prueba: aporte para cambio"; valor = 6000 } $ta2 $null
+          Check "ingreso de efectivo -> 201 y el neto suma" (($m2.Status -eq 201) -and ($m2.Data.cantidad -eq 2) -and ([int64]$m2.Data.ingresos.total -eq 6000) -and ([int64]$m2.Data.neto -eq 2000)) ("estado " + $m2.Status + " " + $m2.Text)
+          $m3 = Invoke-Api "POST" $eUrl @{ tipo = "RETIRO"; motivo = "Prueba: se borra"; valor = 1000 } $ta2 $null
+          Check "quitar un movimiento -> 200 y baja la cuenta" (($m3.Status -eq 201) -and ((Invoke-Api "DELETE" "$eUrl/$([int64](@($m3.Data.lista)[-1].id))" $null $ta2 $null).Data.cantidad -eq 2))
+          Check "quitar un movimiento que no existe -> 404" ((Invoke-Api "DELETE" "$eUrl/999999999" $null $ta2 $null).Status -eq 404)
+          Check "el ADMIN ve los movimientos de ese turno con su motivo" ((@((Invoke-Api "GET" "$TurnosUrl/turnos/$turnoAn2/efectivo" $null $token $null).Data.lista | Where-Object { $_.motivo -eq "Prueba: retiro del jefe" }).Count -eq 1))
+          $ce = Invoke-Api "GET" "$TurnosUrl/turnos/actual/cuadre" $null $ta2 $null
+          Check "el efectivo esperado resta los retiros y suma los ingresos (-3000 gasto - 4000 + 6000)" (([int64]$ce.Data.esperado_con_base -eq -1000) -and ([int64]$ce.Data.movimientos_efectivo.cantidad -eq 2)) ("esperado " + $ce.Data.esperado_con_base)
+          Check "los retiros no cuentan como gasto (siguen 2 gastos)" ([int64]$ce.Data.gastos.cantidad -eq 2)
+
           # --- cierre guardado: el avance queda en el servidor, ligado al turno ---
           $bUrl = "$TurnosUrl/turnos/actual/borrador"
           Check "guardar un borrador que no es un objeto -> 400" ((Invoke-Api "PUT" $bUrl @{ datos = "texto" } $ta2 $null).Status -eq 400)
@@ -1207,7 +1228,10 @@ if (($la.Status -eq 200) -and $la.Data.token) {
           if ($cierreAn2.Status -eq 200) {
             $t2c = $cierreAn2.Data.turno
             Check "la foto del cierre guarda los gastos por metodo" (([int64]$t2c.gastos_efectivo -eq 3000) -and ([int64]$t2c.gastos_transferencia -eq 5000) -and ([int64]$t2c.gastos_tarjeta -eq 0) -and ([int64]$t2c.gastos_cantidad -eq 2)) ("ef " + $t2c.gastos_efectivo + " tr " + $t2c.gastos_transferencia)
-            Check "el esperado guardado ya descontaba el gasto en efectivo" (([int64]$t2c.efectivo_esperado -eq -3000) -and ([int64]$t2c.diferencia -eq 3000)) ("esperado " + $t2c.efectivo_esperado)
+            Check "el esperado guardado ya descontaba el gasto en efectivo y los movimientos" (([int64]$t2c.efectivo_esperado -eq -1000) -and ([int64]$t2c.diferencia -eq 1000)) ("esperado " + $t2c.efectivo_esperado)
+            Check "la foto del cierre guarda los retiros e ingresos" (([int64]$t2c.retiros_efectivo -eq 4000) -and ([int64]$t2c.ingresos_efectivo -eq 6000) -and ([int64]$t2c.movimientos_efectivo_cantidad -eq 2)) ("ret " + $t2c.retiros_efectivo + " ing " + $t2c.ingresos_efectivo)
+            Check "el turno cerrado ya no admite movimientos nuevos (no hay turno abierto) -> 404" ((Invoke-Api "POST" $eUrl @{ tipo = "RETIRO"; motivo = "Prueba: tarde"; valor = 1000 } $ta2 $null).Status -eq 404)
+            Check "el movimiento sigue consultable en el turno cerrado" ((Invoke-Api "GET" "$TurnosUrl/turnos/$turnoAn2/efectivo" $null $token $null).Data.cantidad -eq 2)
             Check "la foto guarda las devoluciones apartadas (por entregar al cerrar)" ($null -ne $t2c.devoluciones_apartadas)
             Check "al cerrar se borra el avance guardado" ($null -eq $t2c.borrador_guardado_en)
           }

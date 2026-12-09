@@ -183,6 +183,8 @@ Las **cancelaciones no están en el cierre** (no cambian la caja y lo llenarían
 
 **Gastos del turno.** Cuando sale un imprevisto y toca sacar dinero de la caja, se anota en **Menú → Gastos del turno** en el momento (motivo, valor y método de pago). Al cerrar ya están listos en el paso 1. Solo los gastos en **efectivo** bajan el efectivo esperado; los de tarjeta o transferencia quedan anotados. Cada gasto lleva además una **categoría** (proveedores, transporte, mantenimiento...) que se elige de una lista: viene propuesta "Otros", así casi nunca queda un gasto sin clasificar, y las estadísticas del administrador se agrupan por ella.
 
+**Retiros e ingresos de efectivo.** Cuando el jefe retira plata de la caja (o trae para cambio) no es un gasto ni una venta: se anota en **Menú → Gastos y efectivo**, sección *Retiros e ingresos de efectivo* (o con el enlace "+ Anotar un retiro o ingreso de efectivo"), eligiendo **Retiro** o **Ingreso**, con **motivo obligatorio** y el valor. Un retiro baja el efectivo esperado y un ingreso lo sube; no entran en las estadísticas de ventas ni de gastos. Se ven en *Mi turno*, en el cuadre y en el cierre (paso 1, y el ticket impreso trae su sección), y el administrador los ve con su motivo y quién los anotó en el detalle de cada turno. Solo se pueden quitar mientras el turno sigue abierto; al cerrar quedan guardados en la foto del cierre.
+
 Al terminar aparece el resumen del cierre, resaltando cuánto queda en la caja para el siguiente turno. Una diferencia en cualquier cuadre **no bloquea** el cierre: queda registrada para quien revise.
 
 **Imprimir el cierre.** El resumen del cierre (el que sale al cerrar el turno y el de un turno cerrado en el historial, del cajero o del administrador) tiene el botón **"Imprimir cierre"**. Sale en rollo de **80 mm**, igual que la comanda (también se puede guardar como PDF desde la ventana de impresión), con: quién cerró y cuándo, apertura, ventas por método y total, cuadre del efectivo (esperado, contado y si sobra o falta), lo que se dejó y se retiró, datáfono contra lo cobrado con tarjeta, comprobantes de transferencia, gastos y devoluciones (estas dos últimas porque mueven el efectivo esperado). No lleva líneas de firma. Se arma con la foto guardada del cierre: no consulta nada al servidor y los turnos antiguos (sin datáfono, gastos o devoluciones) salen sin esas secciones.
@@ -452,13 +454,16 @@ El servicio es de ADMIN y CAJERO (el MESERO recibe 403). Las cantidades aceptan 
 |---|---|---|
 | `GET /turnos/hay-abierto` | Con sesión + clave interna | `{abierto, cantidad}`: hay algún turno abierto (de cualquiera). Lo usa ordenes para los meseros; funciona con el token de un mesero porque va antes de la barrera de rol. |
 | `GET /turnos/actual` | Con sesión | Mi turno abierto (o `null`). Lo usa facturación. |
-| `GET /turnos/actual/cuadre` | Con sesión | Ventas del turno + efectivo esperado (con y sin base, ya sin devoluciones ni gastos en efectivo) + comprobantes, gastos, devoluciones por entregar y avance guardado. |
+| `GET /turnos/actual/cuadre` | Con sesión | Ventas del turno + efectivo esperado (con y sin base, ya sin devoluciones, gastos en efectivo ni retiros, y más los ingresos) + comprobantes, gastos, devoluciones por entregar y avance guardado. |
 | `GET /turnos/apertura` | Con sesión | Cuánto debería haber al abrir (lo que dejó el último cierre). |
 | `GET /turnos/pedidos-abiertos` | Con sesión | `{total, pedidos}`: los pedidos abiertos que impiden cerrar. |
 | `POST /turnos/abrir` | Con sesión | Body `{base_efectivo y/o conteo, nota?}`. 409 si ya tienes un turno abierto; 400 `NOTA_REQUERIDA` si la base no coincide y no hay nota. |
 | `POST /turnos/cerrar` | Con sesión | Body `{conteo, incluye_base, deja_en_caja, datafono_total, notas?}`. `deja_en_caja` y `datafono_total` son obligatorios. 409 `PEDIDOS_ABIERTOS` si hay pedidos abiertos. |
 | `GET/POST /turnos/actual/gastos` | Con sesión | Ver o anotar un gasto del turno (`{motivo, valor, metodo_pago?, categoria_id?}`, efectivo por defecto; la categoría es opcional, pero si viene debe existir y estar activa). Devuelve `{cantidad, total, por_metodo, lista}` y cada gasto trae su `categoria`. |
 | `DELETE /turnos/actual/gastos/:id` | Con sesión | Quitar un gasto. |
+| `GET/POST /turnos/actual/efectivo` | Con sesión | Ver o anotar un retiro o ingreso de efectivo del turno (`{tipo: "RETIRO" o "INGRESO", motivo, valor}`; motivo de 3 a 255 caracteres, valor entero en pesos, hasta 200 por turno). Devuelve `{cantidad, retiros, ingresos, neto, lista}`. No es gasto ni venta: solo mueve el efectivo esperado. |
+| `DELETE /turnos/actual/efectivo/:id` | Con sesión | Quitar un movimiento del turno abierto. |
+| `GET /turnos/:id/efectivo` | Dueño o ADMIN | Los retiros e ingresos de un turno (abierto o cerrado). |
 | `GET/PUT/DELETE /turnos/actual/borrador` | Con sesión | Ver, guardar (`{datos}`) o descartar el avance del cierre. |
 | `GET /turnos/actual/cancelaciones` | Con sesión | Pedidos y productos que cancelé en mi turno, con su motivo. |
 | `GET/POST /turnos/actual/comprobantes` | Con sesión | Ver o anotar un comprobante (`{valor}`). |
@@ -504,6 +509,7 @@ Si ya tienes datos, aplica solo las migraciones que falten, en orden, de `databa
 | 014 | Servicio de inventario: base nueva `inventario` (insumos, recetas, movimientos, producciones y consumos). Se puede repetir sin problema; no toca ninguna otra base. **Aplícala antes de levantar** `inventario` (con el volumen vacío se crea sola desde `6_inventario.sql`). |
 | 015 | Categorías de gasto (`turnos.categorias_gasto`, con siete de ejemplo), `gastos.categoria_id` (los gastos anteriores quedan "sin categoría") y gastos fijos (`turnos.gastos_fijos`). Se puede repetir sin problema; solo agrega. **Aplícala antes de reconstruir** `turnos` (con el volumen vacío ya viene en `5_turnos.sql`). |
 | 016 | Gastos sin turno: `gastos.turno_id` acepta NULL (compras de inventario que no salieron de la caja; cuentan como gasto variable pero no tocan ningún cuadre). Se puede repetir sin problema; no modifica datos. **Aplícala antes de reconstruir** `turnos` e `inventario` (con el volumen vacío ya viene en `5_turnos.sql`). Revertirla borra los gastos sin turno. |
+| 017 | Retiros e ingresos de efectivo: tabla `turnos.movimientos_efectivo` (tipo, motivo, valor, quién) y la foto del cierre (`retiros_efectivo`, `ingresos_efectivo`, `movimientos_efectivo_cantidad`; los turnos viejos quedan sin esos datos y no los muestran). Se puede repetir sin problema. **Aplícala antes de reconstruir** `turnos`. |
 
 Cómo aplicar una migración en la base que está corriendo en Docker:
 

@@ -242,6 +242,7 @@ async function borrarComprobante(turno_id, id) {
 }
 
 // ---- Gastos del turno (imprevistos: dinero que sale de la caja o se paga con otro método) ----
+// turno_id null = gasto sin turno: compra de inventario que no salió de la caja (no cambia ningún cuadre)
 async function agregarGasto(turno_id, { motivo, valor, metodo_pago, categoria_id = null, registrado_por }) {
   const [resultado] = await conection.query(
     `INSERT INTO gastos (turno_id, motivo, valor, metodo_pago, categoria_id, registrado_por)
@@ -261,6 +262,21 @@ async function getGastos(turno_id) {
     [turno_id],
   );
   return filas;
+}
+
+// Una categoría activa por su nombre (null si no existe o está desactivada)
+async function getCategoriaActivaPorNombre(nombre) {
+  const [filas] = await conection.query(
+    "SELECT id, nombre, activa FROM categorias_gasto WHERE nombre = ? AND activa = 1",
+    [nombre],
+  );
+  return filas[0] || null;
+}
+
+// Quita un gasto sin turno (los de un turno se quitan desde ese turno). false si no existe o es de un turno.
+async function borrarGastoSinTurno(id) {
+  const [resultado] = await conection.query("DELETE FROM gastos WHERE id = ? AND turno_id IS NULL", [id]);
+  return resultado.affectedRows === 1;
 }
 
 // false si ese gasto no existe o no es de ese turno
@@ -528,6 +544,8 @@ module.exports = {
   agregarGasto,
   getGastos,
   borrarGasto,
+  borrarGastoSinTurno,
+  getCategoriaActivaPorNombre,
   getBorrador,
   guardarBorrador,
   borrarBorrador,

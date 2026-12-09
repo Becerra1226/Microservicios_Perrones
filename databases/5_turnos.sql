@@ -81,7 +81,7 @@ INSERT IGNORE INTO `categorias_gasto` (`nombre`) VALUES
 -- Gastos del turno (imprevistos que salen de la caja o se pagan con otro metodo)
 CREATE TABLE IF NOT EXISTS `gastos` (
   `id` bigint(20) NOT NULL AUTO_INCREMENT,
-  `turno_id` bigint(20) NOT NULL,
+  `turno_id` bigint(20) DEFAULT NULL,
   `motivo` varchar(255) NOT NULL,
   `valor` decimal(12,2) NOT NULL CHECK (`valor` > 0),
   `metodo_pago` enum('EFECTIVO','TARJETA','TRANSFERENCIA') NOT NULL DEFAULT 'EFECTIVO',

@@ -2,13 +2,14 @@ const express = require("express");
 const router = express.Router();
 
 const turnosModel = require("../models/turnosModel");
-const { requireRol } = require("../middlewares/auth");
+const { requireRol, requireServicio } = require("../middlewares/auth");
 const { aPesos, MAX_PESOS } = require("../utils/denominaciones");
 const { fechaValida, diasEntre, MAX_DIAS_REPORTE } = require("../utils/gastosFijos");
 
 const PERIODICIDADES = ["MENSUAL", "SEMANAL"];
 const MAX_CATEGORIAS = 60;
 const MAX_LISTA_GASTOS = 200;
+const MAX_GASTOS_POR_TURNO = 200;
 
 const nombreDe = (usuario) => usuario.nombre || usuario.correo || "Usuario";
 
@@ -240,6 +241,66 @@ router.delete("/gastos/fijos/:id", requireRol("ADMIN"), async (req, res) => {
 });
 
 // =====================================
+// Compras de inventario que cuentan como gasto (las pide el servicio de inventario, con la clave
+// interna y el token de quien dio el ingreso).
+// POST /gastos/de-compra  { motivo, valor, metodo_pago, desde_caja }
+//   * desde_caja y turno abierto del usuario -> gasto de ese turno (en efectivo baja la caja).
+//   * en cualquier otro caso (no salió de la caja, o no hay turno) -> gasto SIN turno: cuenta en las
+//     estadísticas como gasto variable pero no toca el cuadre de ningún turno.
+// Responde { en_turno, turno_id, gasto_id }. La categoría es siempre "Proveedores e insumos".
+// =====================================
+const CATEGORIA_COMPRAS = "Proveedores e insumos";
+const METODOS_DE_COMPRA = ["EFECTIVO", "TARJETA", "TRANSFERENCIA"];
+
+router.post("/gastos/de-compra", requireServicio(), async (req, res) => {
+  try {
+    const { motivo, valor, metodo_pago, desde_caja } = req.body || {};
+
+    const texto = typeof motivo === "string" ? motivo.trim().slice(0, 255) : "";
+    if (texto.length < 3) throw new Rechazo(400, "Falta el motivo del gasto");
+    const pesos = aPesos(valor);
+    if (!(pesos > 0 && pesos <= MAX_PESOS)) {
+      throw new Rechazo(400, "El valor del gasto debe ser un entero en pesos mayor que cero");
+    }
+    const metodo = metodo_pago ?? "EFECTIVO";
+    if (!METODOS_DE_COMPRA.includes(metodo)) {
+      throw new Rechazo(400, `El método del gasto debe ser uno de: ${METODOS_DE_COMPRA.join(", ")}`);
+    }
+    if (typeof desde_caja !== "boolean") throw new Rechazo(400, "Falta indicar si salió de la caja");
+
+    const categoria = await turnosModel.getCategoriaActivaPorNombre(CATEGORIA_COMPRAS);
+    const turno = desde_caja ? await turnosModel.getTurnoAbierto(req.usuario.sub) : null;
+
+    if (turno && (await turnosModel.getGastos(turno.id)).length >= MAX_GASTOS_POR_TURNO) {
+      throw new Rechazo(409, `Un turno no puede tener más de ${MAX_GASTOS_POR_TURNO} gastos`);
+    }
+
+    const gasto_id = await turnosModel.agregarGasto(turno ? turno.id : null, {
+      motivo: texto,
+      valor: pesos,
+      metodo_pago: metodo,
+      categoria_id: categoria ? Number(categoria.id) : null,
+      registrado_por: nombreDe(req.usuario),
+    });
+    res.status(201).json({ en_turno: Boolean(turno), turno_id: turno ? Number(turno.id) : null, gasto_id: Number(gasto_id) });
+  } catch (error) {
+    responderError(res, error, "Error al registrar el gasto de la compra");
+  }
+});
+
+// Quitar un gasto sin turno (por si se anotó mal). Los gastos de un turno se quitan desde el turno.
+router.delete("/gastos/sin-turno/:id", requireRol("ADMIN"), async (req, res) => {
+  try {
+    const id = validarId(req.params.id);
+    if (!id) throw new Rechazo(400, "Id de gasto inválido");
+    if (!(await turnosModel.borrarGastoSinTurno(id))) throw new Rechazo(404, "Gasto sin turno no encontrado");
+    res.json({ ok: true });
+  } catch (error) {
+    responderError(res, error, "Error al quitar el gasto");
+  }
+});
+
+// =====================================
 // Estadísticas de gastos (solo ADMIN)
 // GET /gastos/resumen?desde=AAAA-MM-DD&hasta=AAAA-MM-DD   (por defecto: hoy)
 // =====================================
@@ -263,7 +324,7 @@ router.get("/gastos/resumen", requireRol("ADMIN"), async (req, res) => {
       ...resumen,
       lista: lista.map((g) => ({
         id: Number(g.id),
-        turno_id: Number(g.turno_id),
+        turno_id: g.turno_id === null ? null : Number(g.turno_id),
         motivo: g.motivo,
         valor: Number(g.valor),
         metodo_pago: g.metodo_pago,

@@ -1629,6 +1629,39 @@ if (($gcBase.Status -eq 0) -or ($gcBase.Status -eq 404)) {
         $null = Cambiar-Estado $tg ([int64]$oV1.Data.orden_id) "ENTREGADA"
         $null = Invoke-Api "DELETE" "$ProductosUrl/productos/$pidV" $null $token $null
       }
+      # --- ventas y turnos por cajero y por rango: el cajero solo ve lo suyo, el ADMIN todo ---
+      $rvUrl = "$FacturacionUrl/reportes"
+      Check "ventas por dia: el cajero no puede -> 403" ((Invoke-Api "GET" "$rvUrl/por-dia?desde=$hoyG&hasta=$hoyG" $null $tg $null).Status -eq 403)
+      Check "resumen por rango: el cajero no puede -> 403" ((Invoke-Api "GET" "$rvUrl/resumen?desde=$hoyG&hasta=$hoyG" $null $tg $null).Status -eq 403)
+      $pd = Invoke-Api "GET" "$rvUrl/por-dia?desde=$hoyG&hasta=$hoyG" $null $token $null
+      Check "ventas por dia (ADMIN): un dia con las ventas de la prueba" (($pd.Status -eq 200) -and (@($pd.Data.dias).Count -eq 1) -and ([int64]@($pd.Data.dias)[0].ventas -ge 6000)) ("estado " + $pd.Status + " " + $pd.Text)
+      Check "ventas por dia con el rango al reves -> 400" ((Invoke-Api "GET" "$rvUrl/por-dia?desde=2026-02-10&hasta=2026-02-01" $null $token $null).Status -eq 400)
+      Check "ventas por dia de mas de 366 dias -> 400" ((Invoke-Api "GET" "$rvUrl/por-dia?desde=2025-01-01&hasta=2026-12-31" $null $token $null).Status -eq 400)
+      $rg = Invoke-Api "GET" "$rvUrl/resumen?desde=$hoyG&hasta=$hoyG&usuario_id=$gId" $null $token $null
+      Check "resumen del ADMIN filtrado por cajero trae las ventas de ese cajero" (($rg.Status -eq 200) -and ([int64]$rg.Data.subtotal -ge 6000) -and ([int]$rg.Data.facturas -ge 1)) ("estado " + $rg.Status + " " + $rg.Text)
+      $rgOtro = Invoke-Api "GET" "$rvUrl/resumen?desde=$hoyG&hasta=$hoyG&usuario_id=999999999" $null $token $null
+      Check "filtrado por un cajero sin ventas trae cero facturas" (($rgOtro.Status -eq 200) -and ([int]$rgOtro.Data.facturas -eq 0))
+      Check "usuario_id mal escrito -> 400" ((Invoke-Api "GET" "$rvUrl/resumen?usuario_id=abc" $null $token $null).Status -eq 400)
+      $mv = Invoke-Api "GET" "$rvUrl/mis-ventas?desde=$hoyG&hasta=$hoyG" $null $tg $null
+      Check "mis ventas por rango: el cajero ve lo que cobro" (($mv.Status -eq 200) -and ([int64]$mv.Data.subtotal -ge 6000)) ("estado " + $mv.Status + " " + $mv.Text)
+      $mvIntruso = Invoke-Api "GET" "$rvUrl/mis-ventas?desde=$hoyG&hasta=$hoyG&usuario_id=999999999" $null $tg $null
+      Check "mis ventas ignora un usuario_id ajeno: sigue siendo lo suyo" (($mvIntruso.Status -eq 200) -and ([int64]$mvIntruso.Data.subtotal -eq [int64]$mv.Data.subtotal))
+      Check "mis ventas de mas de 31 dias -> 400" ((Invoke-Api "GET" "$rvUrl/mis-ventas?desde=2020-01-01&hasta=$hoyG" $null $tg $null).Status -eq 400)
+      Check "mis ventas con el rango al reves -> 400" ((Invoke-Api "GET" "$rvUrl/mis-ventas?desde=2026-02-10&hasta=2026-02-01" $null $tg $null).Status -eq 400)
+      $mt = Invoke-Api "GET" "$TurnosUrl/turnos/mios?desde=$hoyG&hasta=$hoyG" $null $tg $null
+      Check "mis turnos por rango: trae el turno de hoy y solo los suyos" (($mt.Status -eq 200) -and (@($mt.Data | Where-Object { [int64]$_.id -eq $turnoG }).Count -eq 1) -and (@($mt.Data | Where-Object { [int]$_.usuario_id -ne $gId }).Count -eq 0)) ("estado " + $mt.Status + " " + $mt.Text)
+      Check "mis turnos de mas de 31 dias -> 400" ((Invoke-Api "GET" "$TurnosUrl/turnos/mios?desde=2020-01-01&hasta=$hoyG" $null $tg $null).Status -eq 400)
+      Check "mis turnos ignora un usuario_id ajeno" ((@((Invoke-Api "GET" "$TurnosUrl/turnos/mios?desde=$hoyG&hasta=$hoyG&usuario_id=1" $null $tg $null).Data | Where-Object { [int]$_.usuario_id -ne $gId }).Count -eq 0))
+      $tc = Invoke-Api "GET" "$TurnosUrl/turnos?desde=$hoyG&hasta=$hoyG&usuario_id=$gId" $null $token $null
+      Check "el ADMIN lista los turnos de un cajero: solo los de el" (($tc.Status -eq 200) -and (@($tc.Data | Where-Object { [int64]$_.id -eq $turnoG }).Count -eq 1) -and (@($tc.Data | Where-Object { [int]$_.usuario_id -ne $gId }).Count -eq 0)) ("estado " + $tc.Status + " " + $tc.Text)
+      Check "turnos con usuario_id mal escrito -> 400" ((Invoke-Api "GET" "$TurnosUrl/turnos?usuario_id=abc" $null $token $null).Status -eq 400)
+      Check "el cajero no puede listar los turnos de todos -> 403" ((Invoke-Api "GET" "$TurnosUrl/turnos?desde=$hoyG&hasta=$hoyG" $null $tg $null).Status -eq 403)
+      $ajeno = @((Invoke-Api "GET" "$TurnosUrl/turnos?desde=$hoyG&hasta=$hoyG" $null $token $null).Data | Where-Object { [int]$_.usuario_id -ne $gId } | Select-Object -First 1)
+      if ($ajeno.Count -gt 0) {
+        $idAjeno = [int64]$ajeno[0].id
+        Check "el cajero no ve un turno de otro -> 403" ((Invoke-Api "GET" "$TurnosUrl/turnos/$idAjeno" $null $tg $null).Status -eq 403)
+        Check "el cajero no ve los gastos de un turno de otro -> 403" ((Invoke-Api "GET" "$TurnosUrl/turnos/$idAjeno/gastos" $null $tg $null).Status -eq 403)
+      }
       $cierreG = Invoke-Api "POST" "$TurnosUrl/turnos/$([int64]$abG.Data.turno.id)/cerrar" @{ conteo = @{}; incluye_base = $false; deja_en_caja = 0; datafono_total = 0 } $token $null
       Check "el ADMIN cierra el turno de prueba de gastos -> 200" ($cierreG.Status -eq 200) ("estado " + $cierreG.Status + " " + $cierreG.Text)
     }

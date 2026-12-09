@@ -58,7 +58,7 @@ CREATE TABLE IF NOT EXISTS `producciones` (
 CREATE TABLE IF NOT EXISTS `movimientos` (
   `id` bigint(20) NOT NULL AUTO_INCREMENT,
   `insumo_id` bigint(20) NOT NULL,
-  `tipo` enum('COMPRA','PRODUCCION_ENTRADA','PRODUCCION_SALIDA','VENTA','DEVOLUCION_VENTA','MERMA','CONTEO','AJUSTE') NOT NULL,
+  `tipo` enum('COMPRA','PRODUCCION_ENTRADA','PRODUCCION_SALIDA','VENTA','DEVOLUCION_VENTA','MERMA','CONTEO','AJUSTE','ANULACION_COMPRA') NOT NULL,
   `cantidad` decimal(14,4) NOT NULL,
   `stock_despues` decimal(14,4) NOT NULL,
   `costo_unitario` decimal(14,4) DEFAULT NULL,
@@ -66,6 +66,9 @@ CREATE TABLE IF NOT EXISTS `movimientos` (
   `motivo` varchar(255) DEFAULT NULL,
   `referencia` varchar(60) DEFAULT NULL,
   `produccion_id` bigint(20) DEFAULT NULL,
+  `anulado_por_id` bigint(20) DEFAULT NULL,
+  `anula_id` bigint(20) DEFAULT NULL,
+  `gasto_id` bigint(20) DEFAULT NULL,
   `usuario_id` bigint(20) DEFAULT NULL,
   `usuario_nombre` varchar(100) DEFAULT NULL,
   `creado_en` timestamp NOT NULL DEFAULT current_timestamp(),

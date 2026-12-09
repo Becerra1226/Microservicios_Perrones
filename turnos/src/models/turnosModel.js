@@ -284,6 +284,24 @@ async function borrarGastoSinTurno(id) {
   return resultado.affectedRows === 1;
 }
 
+// Quita el gasto que dejó una compra de inventario que se anuló (lo pide inventario). Solo borra gastos
+// que nacieron de una compra de inventario. Si el gasto era de un turno que ya cerró, solo se borra el
+// gasto: la foto del cierre (los totales guardados) no se toca. Devuelve null si no existe, o
+// { turno_id, turno_cerrado } si lo quitó.
+async function borrarGastoDeCompra(id) {
+  const [filas] = await conection.query(
+    `SELECT g.id, g.turno_id, t.estado
+       FROM gastos g LEFT JOIN turnos t ON t.id = g.turno_id
+      WHERE g.id = ? AND g.motivo LIKE 'Compra de inventario:%'`,
+    [id],
+  );
+  if (filas.length === 0) return null;
+  const [resultado] = await conection.query("DELETE FROM gastos WHERE id = ?", [id]);
+  if (resultado.affectedRows !== 1) return null;
+  const f = filas[0];
+  return { turno_id: f.turno_id === null ? null : Number(f.turno_id), turno_cerrado: f.estado === "CERRADO" };
+}
+
 // false si ese gasto no existe o no es de ese turno
 async function borrarGasto(turno_id, id) {
   const [resultado] = await conection.query(
@@ -574,6 +592,7 @@ module.exports = {
   getGastos,
   borrarGasto,
   borrarGastoSinTurno,
+  borrarGastoDeCompra,
   agregarMovimientoEfectivo,
   getMovimientosEfectivo,
   borrarMovimientoEfectivo,

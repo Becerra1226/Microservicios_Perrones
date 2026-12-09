@@ -288,6 +288,21 @@ router.post("/gastos/de-compra", requireServicio(), async (req, res) => {
   }
 });
 
+// Quitar el gasto de una compra de inventario que se anuló (lo pide inventario con la clave interna).
+// Funciona aunque el gasto sea de un turno ya cerrado: se quita el gasto y el cierre queda como estaba.
+// Solo borra gastos que nacieron de una compra de inventario; cualquier otro responde 404.
+router.delete("/gastos/de-compra/:id", requireServicio(), async (req, res) => {
+  try {
+    const id = validarId(req.params.id);
+    if (!id) throw new Rechazo(400, "Id de gasto inválido");
+    const quitado = await turnosModel.borrarGastoDeCompra(id);
+    if (!quitado) throw new Rechazo(404, "Gasto de compra no encontrado");
+    res.json({ ok: true, ...quitado });
+  } catch (error) {
+    responderError(res, error, "Error al quitar el gasto de la compra");
+  }
+});
+
 // Quitar un gasto sin turno (por si se anotó mal). Los gastos de un turno se quitan desde el turno.
 router.delete("/gastos/sin-turno/:id", requireRol("ADMIN"), async (req, res) => {
   try {

@@ -232,6 +232,14 @@ async function aplicarMovimiento(conexion, m) {
     costoPromedio = total > 0 ? redondear((base * costoPromedio + m.nuevoCosto.total) / total) : 0;
   }
 
+  if (m.quitarCosto) {
+    // Anular una compra: el valor que quedaba en bodega pierde lo que costó esa compra. Si ya no
+    // queda nada, el costo promedio se deja como estaba.
+    const restante = despues;
+    const valor = Math.max(antes, 0) * costoPromedio - m.quitarCosto.total;
+    costoPromedio = restante > 0 ? redondear(Math.max(valor, 0) / restante) : costoPromedio;
+  }
+
   await conexion.query("UPDATE insumos SET stock = ?, costo_promedio = ? WHERE id = ?", [
     despues,
     costoPromedio,
@@ -242,8 +250,8 @@ async function aplicarMovimiento(conexion, m) {
   const [r] = await conexion.query(
     `INSERT INTO movimientos
        (insumo_id, tipo, cantidad, stock_despues, costo_unitario, costo_total, motivo, referencia,
-        produccion_id, usuario_id, usuario_nombre)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        produccion_id, anula_id, usuario_id, usuario_nombre)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       m.insumo_id,
       m.tipo,
@@ -254,6 +262,7 @@ async function aplicarMovimiento(conexion, m) {
       m.motivo || null,
       m.referencia || null,
       m.produccion_id || null,
+      m.anula_id || null,
       m.usuario_id || null,
       m.usuario_nombre || null,
     ],
@@ -307,6 +316,76 @@ async function registrarCompra({ insumo_id, cantidad, costo_total = null, motivo
       exigirActivo: true,
     });
     return r;
+  });
+}
+
+// Une la compra con el gasto que se anotó en turnos, para poder quitarlo si la compra se anula.
+async function vincularGasto(movimiento_id, gasto_id) {
+  await conection.query("UPDATE movimientos SET gasto_id = ? WHERE id = ?", [gasto_id, movimiento_id]);
+}
+
+// Un movimiento suelto (con el nombre y la unidad de su insumo), o null si no existe
+async function getMovimiento(id, conexion = conection) {
+  const [filas] = await conexion.query(
+    `SELECT m.*, i.nombre AS insumo_nombre, i.unidad AS insumo_unidad
+       FROM movimientos m JOIN insumos i ON i.id = m.insumo_id WHERE m.id = ?`,
+    [id],
+  );
+  if (filas.length === 0) return null;
+  const f = filas[0];
+  return {
+    id: Number(f.id),
+    insumo_id: Number(f.insumo_id),
+    insumo_nombre: f.insumo_nombre,
+    insumo_unidad: f.insumo_unidad,
+    tipo: f.tipo,
+    cantidad: Number(f.cantidad),
+    costo_total: f.costo_total === null ? null : Number(f.costo_total),
+    usuario_id: f.usuario_id === null ? null : Number(f.usuario_id),
+    usuario_nombre: f.usuario_nombre,
+    creado_en: f.creado_en,
+    anulado_por_id: f.anulado_por_id === null ? null : Number(f.anulado_por_id),
+    gasto_id: f.gasto_id === null ? null : Number(f.gasto_id),
+  };
+}
+
+// Anula un ingreso (compra): resta lo que había entrado, con un movimiento contrario (el ingreso
+// original no se borra: queda marcado como anulado y con el motivo en el historial). No se puede si
+// ya se usó parte de esa mercancía (el stock ya no alcanza para restarla).
+async function anularCompra({ movimiento_id, motivo, usuario }) {
+  return enTransaccion(async (conexion) => {
+    const [filas] = await conexion.query("SELECT * FROM movimientos WHERE id = ? FOR UPDATE", [movimiento_id]);
+    if (filas.length === 0) throw new InventarioError(404, "Movimiento no encontrado");
+    const mov = filas[0];
+    if (mov.tipo !== "COMPRA") throw new InventarioError(400, "Solo se puede anular un ingreso de mercancía");
+    if (mov.anulado_por_id !== null) throw new InventarioError(409, "Ese ingreso ya fue anulado");
+
+    const [insumos] = await conexion.query("SELECT * FROM insumos WHERE id = ? FOR UPDATE", [mov.insumo_id]);
+    const insumo = insumos[0];
+    const cantidad = Number(mov.cantidad);
+    if (Number(insumo.stock) < cantidad) {
+      throw new InventarioError(
+        409,
+        `No se puede anular: ese ingreso fue de ${cantidad} ${insumo.unidad} de ${insumo.nombre} y ya solo quedan ${Number(insumo.stock)}. ` +
+          "Parte de esa mercancía ya se usó; si algo se dañó, regístralo como merma.",
+      );
+    }
+
+    const costoTotal = mov.costo_total === null ? null : Number(mov.costo_total);
+    const r = await aplicarMovimiento(conexion, {
+      insumo_id: mov.insumo_id,
+      tipo: "ANULACION_COMPRA",
+      cantidad: -cantidad,
+      costo_unitario: mov.costo_unitario === null ? null : Number(mov.costo_unitario),
+      costo_total: costoTotal,
+      quitarCosto: costoTotal === null ? undefined : { total: costoTotal },
+      anula_id: mov.id,
+      motivo,
+      usuario_id: usuario.id,
+      usuario_nombre: usuario.nombre,
+    });
+    await conexion.query("UPDATE movimientos SET anulado_por_id = ? WHERE id = ?", [r.movimiento_id, mov.id]);
+    return { ...r, anulado_id: Number(mov.id), costo_total: costoTotal, gasto_id: mov.gasto_id === null ? null : Number(mov.gasto_id) };
   });
 }
 
@@ -459,18 +538,21 @@ async function registrarConteo({ items, nota, usuario }) {
 // Historial
 // =========================================
 async function getMovimientos(insumo_id, { limite = 200, desde, hasta } = {}) {
-  const condiciones = ["insumo_id = ?"];
+  const condiciones = ["m.insumo_id = ?"];
   const valores = [insumo_id];
   if (desde) {
-    condiciones.push("creado_en >= ?");
+    condiciones.push("m.creado_en >= ?");
     valores.push(`${desde} 00:00:00`);
   }
   if (hasta) {
-    condiciones.push("creado_en < DATE_ADD(?, INTERVAL 1 DAY)");
+    condiciones.push("m.creado_en < DATE_ADD(?, INTERVAL 1 DAY)");
     valores.push(hasta);
   }
   const [filas] = await conection.query(
-    `SELECT * FROM movimientos WHERE ${condiciones.join(" AND ")} ORDER BY id DESC LIMIT ?`,
+    `SELECT m.*, a.motivo AS anulacion_motivo, a.usuario_nombre AS anulacion_usuario, a.creado_en AS anulacion_en
+       FROM movimientos m LEFT JOIN movimientos a ON a.id = m.anulado_por_id
+      WHERE ${condiciones.join(" AND ")}
+      ORDER BY m.id DESC LIMIT ?`,
     [...valores, limite],
   );
   return filas.map((f) => ({
@@ -483,8 +565,12 @@ async function getMovimientos(insumo_id, { limite = 200, desde, hasta } = {}) {
     motivo: f.motivo,
     referencia: f.referencia,
     produccion_id: f.produccion_id === null ? null : Number(f.produccion_id),
+    usuario_id: f.usuario_id === null ? null : Number(f.usuario_id),
     usuario_nombre: f.usuario_nombre,
     creado_en: f.creado_en,
+    anulado: f.anulado_por_id !== null && f.anulado_por_id !== undefined,
+    anulacion: f.anulado_por_id ? { motivo: f.anulacion_motivo, usuario_nombre: f.anulacion_usuario, creado_en: f.anulacion_en } : null,
+    anula_id: f.anula_id === null || f.anula_id === undefined ? null : Number(f.anula_id),
   }));
 }
 
@@ -661,6 +747,9 @@ module.exports = {
   actualizarInsumo,
   eliminarInsumo,
   registrarCompra,
+  vincularGasto,
+  getMovimiento,
+  anularCompra,
   registrarMerma,
   registrarProduccion,
   registrarConteo,

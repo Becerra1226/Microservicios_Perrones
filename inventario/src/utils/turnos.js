@@ -28,15 +28,21 @@ const opciones = (authorization) => ({
   timeout: 5000,
 });
 
-// ¿Tiene turno abierto quien da el ingreso? (true / false; lanza ErrorDeTurnos si no se pudo saber)
-async function tieneTurnoAbierto(authorization) {
+// El turno abierto de quien hace la petición ({ id, abierto_en, ... }) o null si no tiene.
+// Lanza ErrorDeTurnos si no se pudo saber.
+async function turnoAbierto(authorization) {
   if (!process.env.TURNOS_URL) throw new ErrorDeTurnos(503, "El servicio de turnos no está disponible");
   try {
     const respuesta = await axios.get(`${process.env.TURNOS_URL}/turnos/actual`, opciones(authorization));
-    return Boolean(respuesta.data?.turno);
+    return respuesta.data?.turno || null;
   } catch (error) {
     throw errorDe(error, "Error al consultar el turno");
   }
+}
+
+// ¿Tiene turno abierto quien da el ingreso? (true / false; lanza ErrorDeTurnos si no se pudo saber)
+async function tieneTurnoAbierto(authorization) {
+  return Boolean(await turnoAbierto(authorization));
 }
 
 // Anota la compra como gasto. datos: { motivo, valor, metodo_pago, desde_caja }.
@@ -51,4 +57,17 @@ async function anotarGastoDeCompra(datos, authorization) {
   }
 }
 
-module.exports = { ErrorDeTurnos, tieneTurnoAbierto, anotarGastoDeCompra };
+// Quita el gasto que había dejado una compra que se anuló. Devuelve true si lo quitó y false si ya no
+// existía (alguien lo había quitado a mano). Lanza ErrorDeTurnos si no se pudo.
+async function quitarGastoDeCompra(gasto_id, authorization) {
+  if (!process.env.TURNOS_URL) throw new ErrorDeTurnos(503, "El servicio de turnos no está disponible");
+  try {
+    await axios.delete(`${process.env.TURNOS_URL}/gastos/de-compra/${gasto_id}`, opciones(authorization));
+    return true;
+  } catch (error) {
+    if (error.response?.status === 404) return false;
+    throw errorDe(error, "Error al quitar el gasto");
+  }
+}
+
+module.exports = { ErrorDeTurnos, turnoAbierto, tieneTurnoAbierto, anotarGastoDeCompra, quitarGastoDeCompra };

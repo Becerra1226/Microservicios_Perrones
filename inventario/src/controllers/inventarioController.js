@@ -14,6 +14,27 @@ const quien = (req) => ({
   nombre: String(req.usuario.nombre || req.usuario.correo || "Usuario").slice(0, 100),
 });
 
+const esAdmin = (req) => req.usuario.rol === "ADMIN";
+
+// ¿Por qué esta persona no puede anular este ingreso? (null si puede). El administrador anula cualquier
+// ingreso; el cajero solo uno que dio él mismo mientras tiene abierto el turno en que lo dio.
+// mov: { tipo, anulado, usuario_id, creado_en }; turno: su turno abierto ({ abierto_en }) o null.
+function razonParaNoAnular(mov, req, turno) {
+  if (mov.tipo !== "COMPRA") return { status: 400, mensaje: "Solo se puede anular un ingreso de mercancía" };
+  if (mov.anulado) return { status: 409, mensaje: "Ese ingreso ya fue anulado" };
+  if (esAdmin(req)) return null;
+  if (mov.usuario_id === null || mov.usuario_id !== Number(req.usuario.sub)) {
+    return { status: 403, mensaje: "Solo puedes anular los ingresos que diste tú. Pídele al administrador que anule este." };
+  }
+  if (!turno || new Date(mov.creado_en) < new Date(turno.abierto_en)) {
+    return {
+      status: 403,
+      mensaje: "Solo puedes anular un ingreso que diste en tu turno actual. Pídele al administrador que lo anule.",
+    };
+  }
+  return null;
+}
+
 // Responde un error de validación con su mensaje y cualquier otro como error del servidor
 function responderError(res, error, mensaje) {
   if (error instanceof InventarioError) {
@@ -114,7 +135,21 @@ router.get("/inventario/insumos/:id/movimientos", async (req, res) => {
       desde: v.fecha(req.query.desde, "La fecha inicial"),
       hasta: v.fecha(req.query.hasta, "La fecha final"),
     });
-    res.json({ insumo, movimientos });
+
+    // Qué ingresos puede anular quien consulta (el cajero, solo los suyos de su turno abierto). Si no se
+    // puede saber el turno, simplemente no se ofrece anular.
+    let turno = null;
+    if (!esAdmin(req) && movimientos.some((m) => m.tipo === "COMPRA" && !m.anulado)) {
+      try {
+        turno = await turnos.turnoAbierto(req.headers.authorization);
+      } catch (error) {
+        if (!(error instanceof turnos.ErrorDeTurnos)) throw error;
+      }
+    }
+    res.json({
+      insumo,
+      movimientos: movimientos.map((m) => ({ ...m, puede_anular: razonParaNoAnular(m, req, turno) === null })),
+    });
   } catch (error) {
     responderError(res, error, "Error al consultar el historial");
   }
@@ -192,6 +227,13 @@ router.post("/inventario/entradas", async (req, res) => {
       }`.slice(0, 255);
       try {
         const anotado = await turnos.anotarGastoDeCompra({ motivo, valor: costo_total, ...pago }, authorization);
+        // Se guarda de cuál compra es el gasto, para poder quitarlo si la compra se anula. Si no se
+        // pudiera guardar, la compra y el gasto quedan bien igual (solo no se podrá quitar solo).
+        try {
+          await modelo.vincularGasto(resultado.movimiento_id, anotado.gasto_id);
+        } catch (errorVinculo) {
+          console.error("No se pudo unir la compra con su gasto", errorVinculo);
+        }
         gasto = {
           estado: anotado.en_turno ? "TURNO" : "SIN_TURNO",
           gasto_id: anotado.gasto_id,
@@ -212,6 +254,63 @@ router.post("/inventario/entradas", async (req, res) => {
     res.status(201).json({ ...resultado, gasto });
   } catch (error) {
     responderError(res, error, "Error al registrar la entrada");
+  }
+});
+
+// Anular un ingreso (compra): { motivo }. Resta lo que había entrado (el ingreso queda en el historial,
+// marcado como anulado y con el motivo) y quita el gasto que se anotó con esa compra. Si el gasto era
+// de un turno ya cerrado, se quita igual y el cierre queda como estaba. No se puede si ya se usó parte
+// de esa mercancía.
+router.post("/inventario/movimientos/:id/anular", async (req, res) => {
+  try {
+    const id = v.id(req.params.id, "El movimiento");
+    const motivo = v.texto((req.body || {}).motivo, "El motivo", { min: 3 });
+    const authorization = req.headers.authorization;
+
+    const mov = await modelo.getMovimiento(id);
+    if (!mov) throw new InventarioError(404, "Movimiento no encontrado");
+
+    let turno = null;
+    if (!esAdmin(req)) {
+      try {
+        turno = await turnos.turnoAbierto(authorization);
+      } catch (error) {
+        if (error instanceof turnos.ErrorDeTurnos) {
+          throw new InventarioError(error.status, `No se pudo comprobar tu turno. ${error.message}`);
+        }
+        throw error;
+      }
+    }
+    const razon = razonParaNoAnular({ ...mov, anulado: mov.anulado_por_id !== null }, req, turno);
+    if (razon) throw new InventarioError(razon.status, razon.mensaje);
+
+    const resultado = await modelo.anularCompra({ movimiento_id: id, motivo, usuario: quien(req) });
+
+    let gasto = { estado: "NINGUNO" };
+    if (resultado.gasto_id !== null) {
+      try {
+        const quitado = await turnos.quitarGastoDeCompra(resultado.gasto_id, authorization);
+        gasto = { estado: quitado ? "QUITADO" : "YA_NO_ESTABA", gasto_id: resultado.gasto_id };
+      } catch (error) {
+        if (!(error instanceof turnos.ErrorDeTurnos)) console.error(error);
+        gasto = {
+          estado: "ERROR",
+          gasto_id: resultado.gasto_id,
+          aviso: `El ingreso quedó anulado, pero no se pudo quitar el gasto${
+            error instanceof turnos.ErrorDeTurnos ? ` (${error.message})` : ""
+          }. Quítalo a mano.`,
+        };
+      }
+    } else if (resultado.costo_total !== null) {
+      gasto = {
+        estado: "SIN_VINCULO",
+        aviso: "Este ingreso se dio antes de que el gasto quedara unido a la compra: si quedó un gasto de esa compra, quítalo a mano.",
+      };
+    }
+
+    res.status(201).json({ ...resultado, gasto });
+  } catch (error) {
+    responderError(res, error, "Error al anular el ingreso");
   }
 });
 

@@ -1457,9 +1457,41 @@ if ($invBase.Status -eq 0) {
         Check "el stock de las bolsas es la suma de sus movimientos" ($suma -eq [decimal]$hf.Data.insumo.stock) ("suma $suma, stock " + $hf.Data.insumo.stock)
       }
 
+      Check "eliminar un insumo que esta en una receta -> 409 (y sigue ahi)" (((Invoke-Api "DELETE" "$InventarioUrl/inventario/insumos/$idB" $null $token $null).Status -eq 409) -and (@((Invoke-Api "GET" "$InventarioUrl/inventario/insumos" $null $token $null).Data | Where-Object { [int]$_.id -eq $idB }).Count -eq 1))
+
       # limpieza: se quita la receta, el producto y los insumos de prueba dejan de verse
       $null = Invoke-Api "PUT" "$InventarioUrl/inventario/recetas/$piId" @{ ingredientes = @() } $token $null
       $null = Invoke-Api "DELETE" "$ProductosUrl/productos/$piId" $null $token $null
+    }
+    # --- editar y eliminar: se borra lo que nunca se uso, se archiva lo que ya tiene historial ---
+    $nBorrar = "ZZ Prueba borrar $suf"
+    $nArchivar = "ZZ Prueba archivar $suf"
+    $ib1 = Invoke-Api "POST" "$InventarioUrl/inventario/insumos" @{ nombre = $nBorrar; unidad = "kg" } $token $null
+    $ib2 = Invoke-Api "POST" "$InventarioUrl/inventario/insumos" @{ nombre = $nArchivar; unidad = "kg" } $token $null
+    Check "crear dos insumos para probar eliminar -> 201" (($ib1.Status -eq 201) -and ($ib2.Status -eq 201)) ("estados " + $ib1.Status + "/" + $ib2.Status)
+    if (($ib1.Status -eq 201) -and ($ib2.Status -eq 201)) {
+      $idB1 = [int]$ib1.Data.id
+      $idB2 = [int]$ib2.Data.id
+      $ed = Invoke-Api "PATCH" "$InventarioUrl/inventario/insumos/$idB1" @{ nombre = "$nBorrar editado"; minimo = 3 } $token $null
+      Check "editar nombre y minimo -> 200" (($ed.Status -eq 200) -and ($ed.Data.nombre -eq "$nBorrar editado") -and ([decimal]$ed.Data.minimo -eq 3)) ("estado " + $ed.Status + " " + $ed.Text)
+      $lista = Invoke-Api "GET" "$InventarioUrl/inventario/insumos" $null $token $null
+      Check "la lista marca que un insumo sin historial no tiene movimientos" ((@($lista.Data | Where-Object { [int]$_.id -eq $idB1 })[0].tiene_movimientos) -eq $false)
+      $dl = Invoke-Api "DELETE" "$InventarioUrl/inventario/insumos/$idB1" $null $token $null
+      Check "eliminar un insumo que nunca se uso -> 200 y se borra" (($dl.Status -eq 200) -and ($dl.Data.eliminado -eq $true) -and (@((Invoke-Api "GET" "$InventarioUrl/inventario/insumos?todos=1" $null $token $null).Data | Where-Object { [int]$_.id -eq $idB1 }).Count -eq 0)) ("estado " + $dl.Status + " " + $dl.Text)
+      Check "eliminarlo otra vez -> 404" ((Invoke-Api "DELETE" "$InventarioUrl/inventario/insumos/$idB1" $null $token $null).Status -eq 404)
+      Check "eliminar con un id mal escrito -> 400" ((Invoke-Api "DELETE" "$InventarioUrl/inventario/insumos/abc" $null $token $null).Status -eq 400)
+      $null = Invoke-Api "POST" "$InventarioUrl/inventario/entradas" @{ insumo_id = $idB2; cantidad = 2; costo_total = 4000; nota = "prueba de archivar" } $token $null
+      $la = Invoke-Api "GET" "$InventarioUrl/inventario/insumos" $null $token $null
+      Check "con una compra, la lista marca que ya tiene movimientos" ((@($la.Data | Where-Object { [int]$_.id -eq $idB2 })[0].tiene_movimientos) -eq $true)
+      Check "cambiar la unidad de uno con movimientos -> 409" ((Invoke-Api "PATCH" "$InventarioUrl/inventario/insumos/$idB2" @{ unidad = "litro" } $token $null).Status -eq 409)
+      $ar = Invoke-Api "DELETE" "$InventarioUrl/inventario/insumos/$idB2" $null $token $null
+      Check "eliminar uno con historial -> 200 y queda archivado, no borrado" (($ar.Status -eq 200) -and ($ar.Data.archivado -eq $true) -and ($ar.Data.insumo.activo -eq $false)) ("estado " + $ar.Status + " " + $ar.Text)
+      Check "el archivado no sale en las existencias pero si con todos=1 y conserva su historial" ((@((Invoke-Api "GET" "$InventarioUrl/inventario/insumos" $null $token $null).Data | Where-Object { [int]$_.id -eq $idB2 }).Count -eq 0) -and (@((Invoke-Api "GET" "$InventarioUrl/inventario/insumos?todos=1" $null $token $null).Data | Where-Object { [int]$_.id -eq $idB2 }).Count -eq 1) -and (@((Invoke-Api "GET" "$InventarioUrl/inventario/insumos/$idB2/movimientos" $null $token $null).Data.movimientos).Count -ge 1))
+      $dup = Invoke-Api "POST" "$InventarioUrl/inventario/insumos" @{ nombre = $nArchivar; unidad = "kg" } $token $null
+      Check "crear uno con el nombre de un archivado -> 409 que avisa donde restaurarlo" (($dup.Status -eq 409) -and ($dup.Text -like "*archivado*")) ("estado " + $dup.Status + " " + $dup.Text)
+      $rs = Invoke-Api "PATCH" "$InventarioUrl/inventario/insumos/$idB2" @{ activo = $true } $token $null
+      Check "restaurar el archivado -> 200 y vuelve a las existencias" (($rs.Status -eq 200) -and ($rs.Data.activo -eq $true) -and (@((Invoke-Api "GET" "$InventarioUrl/inventario/insumos" $null $token $null).Data | Where-Object { [int]$_.id -eq $idB2 }).Count -eq 1))
+      $null = Invoke-Api "PATCH" "$InventarioUrl/inventario/insumos/$idB2" @{ activo = $false } $token $null
     }
     Check "desactivar los insumos de prueba -> 200" (((Invoke-Api "PATCH" "$InventarioUrl/inventario/insumos/$idB" @{ activo = $false } $token $null).Status -eq 200) -and ((Invoke-Api "PATCH" "$InventarioUrl/inventario/insumos/$idC" @{ activo = $false } $token $null).Status -eq 200))
   }

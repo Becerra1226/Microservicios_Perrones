@@ -211,6 +211,7 @@ El menú también tiene **Cerrar sesión** en la parte de abajo.
 **Menú → Inventario** lleva la cuenta de lo que hay en la cocina. El mesero no entra. Tiene tres pestañas: **Existencias**, **Producciones** y **Recetas**.
 
 * **Insumos.** Cada cosa que se cuenta es un insumo: *Carne cruda* (kg), *Bolsa de carne 150 g* (bolsa), *Pan* (unidad)... Se crean con **Nuevo insumo** (nombre, unidad y, si quieres, "avisar cuando quede menos de"). Pueden ser **comprados** o **producidos en la cocina** (lo que sale de transformar otro insumo). El cajero también puede crearlos y cambiar su nombre o su mínimo; la unidad no se cambia cuando ya tiene movimientos.
+* **Editar y eliminar.** En **Existencias**, el botón **Editar** de cada insumo cambia su nombre y su "avisar cuando quede menos de"; la **unidad** solo se puede cambiar mientras el insumo no tenga movimientos (si no, las cantidades ya anotadas cambiarían de significado), y lo que *hay* se corrige con un conteo, no desde ahí. Dentro de Editar está **Eliminar este insumo**, con confirmación: si el insumo **nunca se usó** se borra del todo (para los creados por error); si **ya tiene historial** (compras, mermas, producciones o pedidos) no se borra sino que se **archiva**: sale de las existencias, de los conteos y de las listas para producir, pero su historial y sus costos se conservan, y se restaura desde **Ver archivados** (debajo de la tabla). Un insumo que **está en alguna receta** no se puede eliminar: avisa en cuántas recetas está para quitarlo de ahí primero. El nombre de un insumo archivado sigue ocupado: si intentas crear otro igual, el aviso dice que lo restaures.
 * **Dar ingreso (compra).** Cuando llega mercancía se anota cuánto llegó y **cuánto se pagó en total**. Con eso el sistema calcula el costo por unidad (promedio ponderado: si compras a otro precio, el costo se promedia con lo que ya había).
 * **Producir.** Es el paso de transformar: por ejemplo, llegaron 10 kg de carne, se porcionan y salen 60 bolsas. En *Producir* se elige lo que se gasta (10 kg de carne cruda) y lo que se produce (60 bolsas de carne); la carne baja y las bolsas suben. Si dices cuánto pesa cada bolsa (0,15 kg), el sistema calcula **cuánto se perdió al porcionar** (en el ejemplo, 1 kg). El costo de lo gastado pasa a las bolsas (queda el costo por bolsa). No deja gastar más de lo que hay.
 * **Merma.** Lo que se daña, se cae o se regala, con su motivo. Tampoco puede ser más de lo que hay.
@@ -424,10 +425,11 @@ El servicio es de ADMIN y CAJERO (el MESERO recibe 403). Las cantidades aceptan 
 
 | Método y ruta | Quién | Descripción |
 |---|---|---|
-| `GET /inventario/insumos[?todos=1]` | ADMIN, CAJERO | Insumos con `stock`, `minimo`, `costo_promedio`, `valor` y `estado` (`OK`, `BAJO`, `AGOTADO`). `todos=1` incluye los desactivados. |
+| `GET /inventario/insumos[?todos=1]` | ADMIN, CAJERO | Insumos con `tiene_movimientos`, `stock`, `minimo`, `costo_promedio`, `valor` y `estado` (`OK`, `BAJO`, `AGOTADO`). `todos=1` incluye los desactivados. |
 | `GET /inventario/avisos` | ADMIN, CAJERO | `{agotados, bajos, lista}`: lo que alimenta el número rojo del menú. |
 | `POST /inventario/insumos` | ADMIN, CAJERO | `{nombre, unidad, tipo?, minimo?}`. `tipo` es `COMPRADO` (por defecto) o `PRODUCIDO`. 409 si el nombre ya existe. |
 | `PATCH /inventario/insumos/:id` | ADMIN, CAJERO | `{nombre?, unidad?, minimo?, activo?}`. 409 si cambias la unidad con movimientos o desactivas un insumo que está en recetas. |
+| `DELETE /inventario/insumos/:id` | ADMIN, CAJERO | Elimina un insumo que nunca se usó (`{eliminado: true}`) o, si ya tiene movimientos o producciones, lo archiva (`{archivado: true, insumo}`; se restaura con `PATCH {activo: true}`). 409 si está en alguna receta. |
 | `GET /inventario/insumos/:id/movimientos` | ADMIN, CAJERO | Historial (`?limite=` hasta 1000, `?desde=&hasta=` en AAAA-MM-DD): `{insumo, movimientos}`. |
 | `POST /inventario/entradas` | ADMIN, CAJERO | Compra: `{insumo_id, cantidad, costo_total, nota?}`. Actualiza el costo promedio. |
 | `POST /inventario/mermas` | ADMIN, CAJERO | `{insumo_id, cantidad, motivo}` (motivo de 3 letras o más). 409 si es más de lo que hay. |

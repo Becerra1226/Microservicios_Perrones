@@ -5,6 +5,7 @@ import {
   cerrarTurnoComoAdmin,
   obtenerComprobantesDeTurno,
   obtenerGastosDeTurno,
+  obtenerMovimientosDeTurno,
 } from "../../API/turnosApi";
 import { obtenerVentasDelTurno, obtenerPorEntregar } from "../../API/facturacionApi";
 import { formatoPesos, mensajeDe, fechaLocal } from "../../utils/formato";
@@ -28,6 +29,7 @@ function DetalleTurno({ turno, onCerrado }) {
   const [ventas, setVentas] = useState(null);
   const [comprobantes, setComprobantes] = useState(null);
   const [gastos, setGastos] = useState(null);
+  const [movimientos, setMovimientos] = useState(null);
   const [porEntregar, setPorEntregar] = useState(null);
   const [error, setError] = useState("");
   const [cerrando, setCerrando] = useState(false);
@@ -40,13 +42,15 @@ function DetalleTurno({ turno, onCerrado }) {
         obtenerVentasDelTurno(turno.id),
         obtenerComprobantesDeTurno(turno.id),
         obtenerGastosDeTurno(turno.id),
+        obtenerMovimientosDeTurno(turno.id),
         obtenerPorEntregar(),
       ])
-        .then(([datos, anotados, gastosDelTurno, apartadas]) => {
+        .then(([datos, anotados, gastosDelTurno, movimientosDelTurno, apartadas]) => {
           if (!activo) return;
           setVentas(datos);
           setComprobantes(anotados);
           setGastos(gastosDelTurno);
+          setMovimientos(movimientosDelTurno);
           setPorEntregar(apartadas);
         })
         .catch((err) => activo && setError(mensajeDe(err)));
@@ -75,7 +79,7 @@ function DetalleTurno({ turno, onCerrado }) {
     );
   }
 
-  if (!ventas || !comprobantes || !gastos || !porEntregar) {
+  if (!ventas || !comprobantes || !gastos || !movimientos || !porEntregar) {
     return (
       <div className="flex justify-center py-10 text-slate-400">
         <Loader2 className="h-8 w-8 animate-spin" />
@@ -90,6 +94,7 @@ function DetalleTurno({ turno, onCerrado }) {
         ventas={ventas}
         comprobantes={comprobantes}
         gastos={gastos}
+        movimientos={movimientos}
         porEntregar={porEntregar}
         puedeAnotar={false}
         ocupado={cierre.ocupado}
@@ -102,7 +107,9 @@ function DetalleTurno({ turno, onCerrado }) {
 
   // Un turno cerrado se revisa con las dos pestañas: cuadre del cierre y resumen de ventas
   if (turno.estado === "CERRADO") {
-    return <DetalleTurnoCerrado turno={turno} ventas={ventas} comprobantes={comprobantes} gastos={gastos} />;
+    return (
+      <DetalleTurnoCerrado turno={turno} ventas={ventas} comprobantes={comprobantes} gastos={gastos} movimientos={movimientos} />
+    );
   }
 
   return (
@@ -119,6 +126,12 @@ function DetalleTurno({ turno, onCerrado }) {
           {formatoPesos(ventas.por_metodo.TRANSFERENCIA.total)}). Comprobantes anotados{" "}
           {formatoPesos(comprobantes.total)} ({comprobantes.cantidad}). Gastos anotados{" "}
           {formatoPesos(gastos.total)} ({gastos.cantidad}).
+          {movimientos.cantidad > 0 && (
+            <>
+              {" "}
+              Retiros {formatoPesos(movimientos.retiros.total)}, ingresos {formatoPesos(movimientos.ingresos.total)} de efectivo.
+            </>
+          )}
         </p>
         <button
           onClick={() => setCerrando(true)}

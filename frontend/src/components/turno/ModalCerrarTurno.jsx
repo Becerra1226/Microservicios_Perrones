@@ -104,6 +104,8 @@ function ModalCerrarTurno({ onCerrar }) {
           onComprobantes={(comprobantes) => setCuadre((anterior) => ({ ...anterior, comprobantes }))}
           gastos={cuadre.gastos}
           onGastos={(gastos) => setCuadre((anterior) => ({ ...anterior, gastos }))}
+          movimientos={cuadre.movimientos_efectivo}
+          onMovimientos={(movimientos_efectivo) => setCuadre((anterior) => ({ ...anterior, movimientos_efectivo }))}
           porEntregar={cuadre.por_entregar}
           onRefrescar={() => recargar().catch((err) => setCierre((c) => ({ ...c, error: mensajeDe(err) })))}
           borrador={cuadre.borrador}

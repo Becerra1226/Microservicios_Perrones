@@ -66,6 +66,47 @@ export const obtenerGastosDeTurno = async (id) => {
   }
 };
 
+// ---- Retiros e ingresos de efectivo del turno abierto (mueven la caja; no son gastos ni ventas) ----
+// Todas devuelven { cantidad, retiros: { total, cantidad }, ingresos: { total, cantidad }, neto,
+//                   lista: [{ id, tipo: RETIRO|INGRESO, motivo, valor, registrado_por, creado_en }] }
+export const obtenerMovimientosEfectivo = async () => {
+  try {
+    const { data } = await api.get("/turnos/actual/efectivo");
+    return data;
+  } catch (error) {
+    throw errorDeApi(error, "No se pudieron consultar los retiros e ingresos de efectivo");
+  }
+};
+
+// cuerpo: { tipo: "RETIRO" | "INGRESO", motivo, valor }
+export const agregarMovimientoEfectivo = async (cuerpo) => {
+  try {
+    const { data } = await api.post("/turnos/actual/efectivo", cuerpo);
+    return data;
+  } catch (error) {
+    throw errorDeApi(error, "No se pudo anotar el movimiento de efectivo");
+  }
+};
+
+export const borrarMovimientoEfectivo = async (id) => {
+  try {
+    const { data } = await api.delete(`/turnos/actual/efectivo/${id}`);
+    return data;
+  } catch (error) {
+    throw errorDeApi(error, "No se pudo quitar el movimiento de efectivo");
+  }
+};
+
+// Los de un turno cualquiera (ADMIN) o del propio (cajero)
+export const obtenerMovimientosDeTurno = async (id) => {
+  try {
+    const { data } = await api.get(`/turnos/${id}/efectivo`);
+    return data;
+  } catch (error) {
+    throw errorDeApi(error, "No se pudieron consultar los retiros e ingresos del turno");
+  }
+};
+
 // ---- Cancelaciones del turno: { cantidad, total, lista } (pedidos y productos con su motivo) ----
 // id: el número de un turno, o "actual" para mi turno abierto
 export const obtenerCancelacionesDeTurno = async (id = "actual") => {

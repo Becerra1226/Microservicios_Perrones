@@ -3,7 +3,7 @@ import { Loader2 } from "lucide-react";
 import ResumenCierre from "./ResumenCierre";
 import ResumenDeVentas from "./ResumenDeVentas";
 import CancelacionesTurno from "./CancelacionesTurno";
-import { obtenerComprobantesDeTurno, obtenerGastosDeTurno } from "../API/turnosApi";
+import { obtenerComprobantesDeTurno, obtenerGastosDeTurno, obtenerMovimientosDeTurno } from "../API/turnosApi";
 import { nombreDeMetodo } from "../utils/metodosPago";
 import { obtenerVentasDelTurno } from "../API/facturacionApi";
 import { formatoPesos, mensajeDe } from "../utils/formato";
@@ -15,18 +15,25 @@ const soloHora = (fecha) =>
 // se contó, lo que quedó, transferencias y datáfono, más cada comprobante anotado) y pestaña
 // "Resumen de ventas" (las facturas de ese turno, con el filtro por método de pago).
 //   turno: el turno (con su foto del cierre)
-//   ventas / comprobantes / gastos: opcionales; si el que lo usa ya los cargó, se pasan para no pedirlos otra vez
-function DetalleTurnoCerrado({ turno, ventas: ventasDadas, comprobantes: comprobantesDados, gastos: gastosDados }) {
+//   ventas / comprobantes / gastos / movimientos (retiros e ingresos de efectivo): opcionales; si el que lo usa ya los cargó, se pasan para no pedirlos otra vez
+function DetalleTurnoCerrado({
+  turno,
+  ventas: ventasDadas,
+  comprobantes: comprobantesDados,
+  gastos: gastosDados,
+  movimientos: movimientosDados,
+}) {
   const [pestana, setPestana] = useState("cuadre");
   const [datos, setDatos] = useState({
     ventas: ventasDadas || null,
     comprobantes: comprobantesDados || null,
     gastos: gastosDados || null,
+    movimientos: movimientosDados || null,
     error: "",
   });
 
   useEffect(() => {
-    if (ventasDadas && comprobantesDados && gastosDados) return undefined;
+    if (ventasDadas && comprobantesDados && gastosDados && movimientosDados) return undefined;
 
     let activo = true;
     const carga = setTimeout(() => {
@@ -34,17 +41,21 @@ function DetalleTurnoCerrado({ turno, ventas: ventasDadas, comprobantes: comprob
         obtenerVentasDelTurno(turno.id),
         obtenerComprobantesDeTurno(turno.id),
         obtenerGastosDeTurno(turno.id),
+        obtenerMovimientosDeTurno(turno.id),
       ])
-        .then(([ventas, comprobantes, gastos]) => activo && setDatos({ ventas, comprobantes, gastos, error: "" }))
+        .then(
+          ([ventas, comprobantes, gastos, movimientos]) =>
+            activo && setDatos({ ventas, comprobantes, gastos, movimientos, error: "" }),
+        )
         .catch((err) => activo && setDatos((anterior) => ({ ...anterior, error: mensajeDe(err) })));
     }, 0);
     return () => {
       activo = false;
       clearTimeout(carga);
     };
-  }, [turno.id, ventasDadas, comprobantesDados, gastosDados]);
+  }, [turno.id, ventasDadas, comprobantesDados, gastosDados, movimientosDados]);
 
-  const { ventas, comprobantes, gastos, error } = datos;
+  const { ventas, comprobantes, gastos, movimientos, error } = datos;
 
   const botonPestana = (clave, texto) => (
     <button
@@ -92,6 +103,31 @@ function DetalleTurnoCerrado({ turno, ventas: ventasDadas, comprobantes: comprob
             </div>
           )}
 
+
+          {movimientos && movimientos.lista.length > 0 && (
+            <div className="space-y-2 rounded-xl border border-slate-200 p-4">
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+                Retiros e ingresos de efectivo ({movimientos.cantidad}) · retiros {formatoPesos(movimientos.retiros.total)} ·
+                ingresos {formatoPesos(movimientos.ingresos.total)}
+              </p>
+              <ul className="divide-y divide-slate-100 text-sm">
+                {movimientos.lista.map((m) => (
+                  <li key={m.id} className="flex items-center justify-between gap-3 py-1.5">
+                    <span className="min-w-0">
+                      <span className="block truncate font-medium text-slate-800">{m.motivo}</span>
+                      <span className="block text-xs text-slate-400">
+                        {m.tipo === "RETIRO" ? "Retiro" : "Ingreso"} · {soloHora(m.creado_en)} · {m.registrado_por}
+                      </span>
+                    </span>
+                    <span className="font-bold tabular-nums text-slate-900">
+                      {m.tipo === "RETIRO" ? "−" : "+"}
+                      {formatoPesos(m.valor)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           {comprobantes && comprobantes.lista.length > 0 && (
             <div className="space-y-2 rounded-xl border border-slate-200 p-4">

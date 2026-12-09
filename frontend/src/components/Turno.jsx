@@ -177,6 +177,12 @@ function Turno({ esAdmin = false }) {
                 {cuadre.gastos.por_metodo.EFECTIVO.total > 0 && (
                   <> − gastos {formatoPesos(cuadre.gastos.por_metodo.EFECTIVO.total)}</>
                 )}
+                {cuadre.movimientos_efectivo?.retiros.total > 0 && (
+                  <> − retiros {formatoPesos(cuadre.movimientos_efectivo.retiros.total)}</>
+                )}
+                {cuadre.movimientos_efectivo?.ingresos.total > 0 && (
+                  <> + ingresos {formatoPesos(cuadre.movimientos_efectivo.ingresos.total)}</>
+                )}
               </p>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-4">

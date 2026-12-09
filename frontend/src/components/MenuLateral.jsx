@@ -122,8 +122,8 @@ function MenuLateral({ usuario, esAdmin, esMesero = false, onLogout }) {
                 )}
                 <ItemMenu
                   icono={Receipt}
-                  titulo="Gastos del turno"
-                  detalle="Anotar lo que sale de la caja"
+                  titulo="Gastos y efectivo"
+                  detalle="Gastos, retiros e ingresos de la caja"
                   to="/gastos"
                   onClick={cerrarMenu}
                 />

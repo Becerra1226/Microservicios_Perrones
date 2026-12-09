@@ -78,6 +78,8 @@ export function seccionesDeCierre(turno) {
   });
 
   const gastosTotal = num(t.gastos_efectivo) + num(t.gastos_tarjeta) + num(t.gastos_transferencia);
+  const retiros = num(t.retiros_efectivo);
+  const ingresos = num(t.ingresos_efectivo);
   const devolucionesTotal =
     num(t.devoluciones_efectivo) + num(t.devoluciones_tarjeta) + num(t.devoluciones_transferencia);
 
@@ -91,6 +93,9 @@ export function seccionesDeCierre(turno) {
   const notasEfectivo = [];
   if (num(t.gastos_efectivo) > 0 || num(t.devoluciones_efectivo) > 0) {
     notasEfectivo.push("El esperado ya descuenta los gastos y devoluciones en efectivo.");
+  }
+  if (retiros > 0 || ingresos > 0) {
+    notasEfectivo.push("El esperado ya descuenta los retiros y suma los ingresos de efectivo.");
   }
   const seccionEfectivo = {
     titulo: "Cuadre de efectivo",
@@ -155,6 +160,17 @@ export function seccionesDeCierre(turno) {
         { t: `TOTAL (${num(t.gastos_cantidad)})`, v: formatoPesos(gastosTotal), fuerte: true },
       ],
       notas: ["Solo los gastos en efectivo bajan lo que debia haber en la caja."],
+    });
+  }
+
+  if (retiros > 0 || ingresos > 0) {
+    const filas = [];
+    if (retiros > 0) filas.push({ t: "Retiros (salio de la caja)", v: formatoPesos(retiros) });
+    if (ingresos > 0) filas.push({ t: "Ingresos (entro a la caja)", v: formatoPesos(ingresos) });
+    secciones.push({
+      titulo: "Retiros e ingresos de efectivo",
+      filas,
+      notas: ["No son gastos ni ventas: solo cambian lo que debia haber en la caja."],
     });
   }
 

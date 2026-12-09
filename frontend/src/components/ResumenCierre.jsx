@@ -50,6 +50,8 @@ function ResumenCierre({ turno, destacarFondo = false }) {
   const pendientes = Number(turno.solicitudes_pendientes || 0);
   const gastosTotal =
     Number(turno.gastos_efectivo || 0) + Number(turno.gastos_tarjeta || 0) + Number(turno.gastos_transferencia || 0);
+  const retiros = Number(turno.retiros_efectivo || 0);
+  const ingresos = Number(turno.ingresos_efectivo || 0);
   const apartadas = Number(turno.devoluciones_apartadas || 0);
   // Lo que debió marcar el datáfono: ventas con tarjeta menos lo devuelto por tarjeta
   const tarjetaNeta = Number(turno.ventas_tarjeta || 0) - Number(turno.devoluciones_tarjeta || 0);
@@ -121,6 +123,8 @@ function ResumenCierre({ turno, destacarFondo = false }) {
           titulo={
             (turno.incluye_base ? "Esperado (base + efectivo" : "Esperado (solo efectivo vendido") +
             (Number(turno.gastos_efectivo) > 0 ? ", sin los gastos" : "") +
+            (retiros > 0 ? ", sin los retiros" : "") +
+            (ingresos > 0 ? ", más los ingresos" : "") +
             ")"
           }
           valor={formatoPesos(turno.efectivo_esperado || 0)}
@@ -158,6 +162,17 @@ function ResumenCierre({ turno, destacarFondo = false }) {
             />
           </div>
           <p className="text-xs text-slate-400">Solo los gastos en efectivo bajan lo que debía haber en la caja.</p>
+        </Bloque>
+      )}
+
+      {(retiros > 0 || ingresos > 0) && (
+        <Bloque titulo="Retiros e ingresos de efectivo">
+          {retiros > 0 && <Fila titulo="Retiros (salió de la caja)" valor={formatoPesos(retiros)} />}
+          {ingresos > 0 && <Fila titulo="Ingresos (entró a la caja)" valor={formatoPesos(ingresos)} />}
+          <p className="text-xs text-slate-400">
+            Cambian lo que debía haber en la caja; no son gastos ni ventas. {Number(turno.movimientos_efectivo_cantidad || 0)}{" "}
+            {Number(turno.movimientos_efectivo_cantidad || 0) === 1 ? "movimiento" : "movimientos"}.
+          </p>
         </Bloque>
       )}
 

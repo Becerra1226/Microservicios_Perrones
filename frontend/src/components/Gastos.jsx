@@ -1,21 +1,24 @@
 import { useState, useEffect, useCallback } from "react";
 import { Loader2, Receipt, RefreshCw } from "lucide-react";
 import GastosTurno from "./GastosTurno";
-import { obtenerGastos } from "../API/turnosApi";
+import MovimientosEfectivo from "./MovimientosEfectivo";
+import { obtenerGastos, obtenerMovimientosEfectivo } from "../API/turnosApi";
 import { useTurno } from "../context/TurnoContext";
 import { METODOS_PAGO } from "../utils/metodosPago";
 import { formatoPesos, mensajeDe } from "../utils/formato";
 
-// Gastos del turno: cuando sale un imprevisto y toca sacar dinero de la caja (o pagar con tarjeta o
+// Gastos y efectivo del turno: cuando sale un imprevisto y toca sacar dinero de la caja (o pagar con tarjeta o
 // transferencia), se apunta aquí en el momento. Al cerrar el turno aparecen con su motivo, su valor y su
-// método, y los de efectivo ya vienen descontados de lo que debe haber en la caja.
+// método, y los de efectivo ya vienen descontados de lo que debe haber en la caja. Debajo se anotan los retiros
+// e ingresos de efectivo (por ejemplo, el jefe saca plata de la caja), que también mueven lo que debe haber.
 function Gastos() {
   const { turno, cargando: cargandoTurno, abrirDialogoAbrir } = useTurno();
-  const [estado, setEstado] = useState({ cargando: true, error: "", gastos: null });
+  const [estado, setEstado] = useState({ cargando: true, error: "", gastos: null, movimientos: null });
 
   const cargar = useCallback(async () => {
     try {
-      setEstado({ cargando: false, error: "", gastos: await obtenerGastos() });
+      const [gastos, movimientos] = await Promise.all([obtenerGastos(), obtenerMovimientosEfectivo()]);
+      setEstado({ cargando: false, error: "", gastos, movimientos });
     } catch (err) {
       setEstado((anterior) => ({ ...anterior, cargando: false, error: mensajeDe(err) }));
     }
@@ -54,7 +57,7 @@ function Gastos() {
     );
   }
 
-  const { error, gastos } = estado;
+  const { error, gastos, movimientos } = estado;
 
   return (
     <div className="mx-auto max-w-3xl space-y-6">
@@ -62,10 +65,10 @@ function Gastos() {
         <div>
           <h2 className="flex items-center gap-2 text-2xl font-bold tracking-tight text-slate-900">
             <Receipt className="h-6 w-6" />
-            Gastos del turno
+            Gastos y efectivo del turno
           </h2>
           <p className="mt-1 text-sm text-slate-500">
-            Anota aquí lo que sale de la caja por imprevistos. Al cerrar el turno ya estarán listos.
+            Anota aquí lo que sale de la caja por imprevistos y los retiros o ingresos de efectivo. Al cerrar el turno ya estarán listos.
           </p>
         </div>
         <button
@@ -96,7 +99,24 @@ function Gastos() {
             ))}
           </div>
 
-          <GastosTurno gastos={gastos} onCambio={(nuevos) => setEstado({ cargando: false, error: "", gastos: nuevos })} />
+          <GastosTurno gastos={gastos} onCambio={(nuevos) => setEstado((a) => ({ ...a, error: "", gastos: nuevos }))} />
+
+          {movimientos && (
+            <section className="space-y-3 border-t border-slate-200 pt-6">
+              <div>
+                <h3 className="text-lg font-bold text-slate-900">Retiros e ingresos de efectivo</h3>
+                <p className="mt-1 text-sm text-slate-500">
+                  Plata que sale de la caja (un retiro, por ejemplo del jefe) o que entra a ella (un ingreso, por ejemplo un
+                  aporte para dar cambio). Siempre con su motivo. Cambian lo que debe haber en la caja, pero no cuentan como
+                  gasto ni como venta.
+                </p>
+              </div>
+              <MovimientosEfectivo
+                movimientos={movimientos}
+                onCambio={(nuevos) => setEstado((a) => ({ ...a, error: "", movimientos: nuevos }))}
+              />
+            </section>
+          )}
         </>
       )}
     </div>

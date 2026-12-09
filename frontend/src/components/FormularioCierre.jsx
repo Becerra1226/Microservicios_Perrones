@@ -7,11 +7,13 @@ import ComprobantesTransferencia from "./ComprobantesTransferencia";
 import DatafonoCierre from "./DatafonoCierre";
 import PedidosAbiertosCierre from "./PedidosAbiertosCierre";
 import GastosTurno from "./GastosTurno";
+import MovimientosEfectivo from "./MovimientosEfectivo";
 import PorEntregarCierre from "./PorEntregarCierre";
 import { guardarBorrador, descartarBorrador } from "../API/turnosApi";
 import { nombreDeMetodo } from "../utils/metodosPago";
 import { fechaHoraCorta } from "../utils/solicitudes";
 import { formatoPesos } from "../utils/formato";
+import { SIN_MOVIMIENTOS } from "../utils/movimientosEfectivo";
 
 const SIN_GASTOS = {
   cantidad: 0,
@@ -60,6 +62,7 @@ const Paso = ({ numero, titulo, children }) => (
 //   turno: el turno que se cierra            ventas: el resumen de ventas de ese turno
 //   comprobantes: { cantidad, total, lista }  anotados      onComprobantes(nuevos): se anotó o quitó uno
 //   gastos: { cantidad, total, por_metodo, lista }          onGastos(nuevos): se anotó o quitó uno
+//   movimientos: { cantidad, retiros, ingresos, neto, lista } retiros e ingresos de efectivo del turno   onMovimientos(nuevos)
 //   porEntregar: { cantidad, total, lista } devoluciones aprobadas sin entregar (se apartan en la caja)
 //   onRefrescar(): vuelve a pedir el cuadre (después de entregar una devolución)
 //   borrador: { datos, actualizado_en } avance guardado en el servidor, o null
@@ -72,6 +75,8 @@ function FormularioCierre({
   onComprobantes,
   gastos = SIN_GASTOS,
   onGastos,
+  movimientos = SIN_MOVIMIENTOS,
+  onMovimientos,
   porEntregar = SIN_POR_ENTREGAR,
   onRefrescar,
   borrador = null,
@@ -123,7 +128,12 @@ function FormularioCierre({
   const apartado = porEntregar.total;
 
   const base = Number(turno.base_efectivo);
-  const esperado = Number(ventasEfectivo) + (incluyeBase ? base : 0) - gastosEfectivo;
+  const esperado =
+    Number(ventasEfectivo) +
+    (incluyeBase ? base : 0) -
+    gastosEfectivo -
+    movimientos.retiros.total +
+    movimientos.ingresos.total;
   const contado = totalConteo(conteo);
   const diferencia = contado - esperado;
 
@@ -240,6 +250,17 @@ function FormularioCierre({
           compacto
         />
 
+        <div className="space-y-2">
+          <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Retiros e ingresos de efectivo</p>
+          <MovimientosEfectivo
+            movimientos={movimientos}
+            onCambio={(nuevos) => onMovimientos?.(nuevos)}
+            puedeAnotar={puedeAnotar}
+            deshabilitado={ocupado}
+            compacto
+          />
+        </div>
+
         {entregadas.length > 0 && (
           <div className="space-y-2">
             <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">
@@ -297,7 +318,9 @@ function FormularioCierre({
             <span className="text-slate-500">
               Esperado ({incluyeBase ? "base + " : ""}efectivo vendido {formatoPesos(ventasEfectivo)}
               {devueltoEfectivo > 0 ? ", ya sin lo devuelto" : ""}
-              {gastosEfectivo > 0 ? `${devueltoEfectivo > 0 ? " y" : ", ya sin"} los gastos` : ""})
+              {gastosEfectivo > 0 ? `${devueltoEfectivo > 0 ? " y" : ", ya sin"} los gastos` : ""}
+              {movimientos.retiros.total > 0 ? ", ya sin los retiros" : ""}
+              {movimientos.ingresos.total > 0 ? ", más los ingresos" : ""})
             </span>
             <span className="font-bold tabular-nums text-slate-900">{formatoPesos(esperado)}</span>
           </p>

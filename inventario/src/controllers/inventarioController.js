@@ -77,6 +77,24 @@ router.patch("/inventario/insumos/:id", async (req, res) => {
   }
 });
 
+// Eliminar: se borra si nunca se usó; si ya tiene historial se archiva (se restaura con PATCH activo=true)
+router.delete("/inventario/insumos/:id", async (req, res) => {
+  try {
+    const r = await modelo.eliminarInsumo(v.id(req.params.id));
+    const borrado = r.resultado === "ELIMINADO";
+    res.json({
+      eliminado: borrado,
+      archivado: !borrado,
+      mensaje: borrado
+        ? `Insumo eliminado: ${r.nombre}`
+        : `"${r.nombre}" ya tenía historial: quedó archivado (se puede restaurar desde "Ver archivados")`,
+      ...(r.insumo ? { insumo: r.insumo } : {}),
+    });
+  } catch (error) {
+    responderError(res, error, "Error al eliminar el insumo");
+  }
+});
+
 router.get("/inventario/insumos/:id/movimientos", async (req, res) => {
   try {
     const id = v.id(req.params.id);

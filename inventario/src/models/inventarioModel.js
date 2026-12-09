@@ -46,6 +46,8 @@ function aInsumo(fila) {
     valor: redondear(Math.max(stock, 0) * Number(fila.costo_promedio), 2),
     activo: Boolean(fila.activo),
     estado,
+    // Solo cuando la consulta lo trae (la lista): si ya tiene historial no se le puede cambiar la unidad
+    ...(fila.movimientos === undefined ? {} : { tiene_movimientos: Number(fila.movimientos) > 0 }),
   };
 }
 
@@ -54,7 +56,8 @@ function aInsumo(fila) {
 // =========================================
 async function listarInsumos({ incluirInactivos = false } = {}) {
   const [filas] = await conection.query(
-    `SELECT * FROM insumos ${incluirInactivos ? "" : "WHERE activo = 1"} ORDER BY nombre`,
+    `SELECT i.*, (SELECT COUNT(*) FROM movimientos m WHERE m.insumo_id = i.id) AS movimientos
+     FROM insumos i ${incluirInactivos ? "" : "WHERE i.activo = 1"} ORDER BY i.nombre`,
   );
   return filas.map(aInsumo);
 }
@@ -72,11 +75,20 @@ async function crearInsumo({ nombre, unidad, tipo, minimo }) {
     );
     return getInsumo(r.insertId);
   } catch (error) {
-    if (esDuplicado(error)) {
-      throw new InventarioError(409, `Ya existe un insumo llamado "${nombre}"`);
-    }
+    if (esDuplicado(error)) throw await errorDeNombreRepetido(nombre);
     throw error;
   }
+}
+
+// El nombre es único también entre los archivados: si el repetido está archivado se avisa dónde restaurarlo
+async function errorDeNombreRepetido(nombre) {
+  const [filas] = await conection.query("SELECT activo FROM insumos WHERE nombre = ?", [nombre]);
+  return new InventarioError(
+    409,
+    filas[0] && !filas[0].activo
+      ? `Ya hay un insumo archivado llamado "${nombre}": restáuralo desde "Ver archivados"`
+      : `Ya existe un insumo llamado "${nombre}"`,
+  );
 }
 
 // Cambia nombre, mínimo o si está activo. La unidad solo se cambia mientras el insumo no tenga
@@ -129,13 +141,61 @@ async function actualizarInsumo(id, cambios) {
     } catch (errorRollback) {
       console.error("Error al deshacer la transacción", errorRollback);
     }
-    if (esDuplicado(error)) {
-      throw new InventarioError(409, `Ya existe un insumo llamado "${cambios.nombre}"`);
+    if (esDuplicado(error)) throw await errorDeNombreRepetido(cambios.nombre);
+    throw error;
+  } finally {
+    conexion.release();
+  }
+}
+
+// Eliminar un insumo. Si está en alguna receta no se toca (la receta dejaría de descontarlo). Si nunca se usó
+// (sin movimientos ni producciones) se borra de verdad; si ya tiene historial se ARCHIVA: sale de las existencias y
+// de los conteos, pero su historial y sus costos se conservan y se puede restaurar.
+// Devuelve { resultado: "ELIMINADO" | "ARCHIVADO", nombre, insumo }.
+async function eliminarInsumo(id) {
+  const conexion = await conection.getConnection();
+  let resultado;
+  let nombre;
+  try {
+    await conexion.beginTransaction();
+    const [filas] = await conexion.query("SELECT * FROM insumos WHERE id = ? FOR UPDATE", [id]);
+    if (filas.length === 0) throw new InventarioError(404, "Insumo no encontrado");
+    const actual = filas[0];
+    nombre = actual.nombre;
+
+    const [enRecetas] = await conexion.query("SELECT COUNT(*) AS n FROM recetas WHERE insumo_id = ?", [id]);
+    const n = Number(enRecetas[0].n);
+    if (n > 0) {
+      throw new InventarioError(
+        409,
+        `"${actual.nombre}" está en la receta de ${n} ${n === 1 ? "producto" : "productos"}: quítalo de ${n === 1 ? "ella" : "ellas"} (pestaña Recetas) antes de eliminarlo`,
+      );
+    }
+
+    const [movs] = await conexion.query("SELECT COUNT(*) AS n FROM movimientos WHERE insumo_id = ?", [id]);
+    const [prods] = await conexion.query(
+      "SELECT COUNT(*) AS n FROM producciones WHERE insumo_origen_id = ? OR insumo_resultado_id = ?",
+      [id, id],
+    );
+    if (Number(movs[0].n) > 0 || Number(prods[0].n) > 0) {
+      if (actual.activo) await conexion.query("UPDATE insumos SET activo = 0 WHERE id = ?", [id]);
+      resultado = "ARCHIVADO";
+    } else {
+      await conexion.query("DELETE FROM insumos WHERE id = ?", [id]);
+      resultado = "ELIMINADO";
+    }
+    await conexion.commit();
+  } catch (error) {
+    try {
+      await conexion.rollback();
+    } catch (errorRollback) {
+      console.error("Error al deshacer la transacción", errorRollback);
     }
     throw error;
   } finally {
     conexion.release();
   }
+  return { resultado, nombre, insumo: resultado === "ARCHIVADO" ? await getInsumo(id) : null };
 }
 
 // =========================================
@@ -596,6 +656,7 @@ module.exports = {
   getInsumo,
   crearInsumo,
   actualizarInsumo,
+  eliminarInsumo,
   registrarCompra,
   registrarMerma,
   registrarProduccion,

@@ -264,7 +264,7 @@ async function aplicarMovimiento(conexion, m) {
     insumo: { ...aInsumo({ ...insumo, stock: despues, costo_promedio: costoPromedio }) },
     antes,
     despues,
-    costo_unitario: Number(costoUnitario),
+    costo_unitario: costoUnitario === null ? null : Number(costoUnitario),
   };
 }
 
@@ -289,15 +289,18 @@ async function enTransaccion(trabajo) {
 }
 
 // Compra / entrada: llegó mercancía. El costo total pagado actualiza el costo promedio.
-async function registrarCompra({ insumo_id, cantidad, costo_total, motivo, usuario }) {
+// Si no se sabe cuánto costó (costo_total null), sube el stock pero el costo promedio no cambia y el
+// movimiento queda sin costo: poner 0 bajaría el promedio de lo que ya había.
+async function registrarCompra({ insumo_id, cantidad, costo_total = null, motivo, usuario }) {
+  const sinCosto = costo_total === null || costo_total === undefined;
   return enTransaccion(async (conexion) => {
     const r = await aplicarMovimiento(conexion, {
       insumo_id,
       tipo: "COMPRA",
       cantidad,
-      costo_unitario: redondear(costo_total / cantidad),
-      costo_total,
-      nuevoCosto: { total: costo_total },
+      costo_unitario: sinCosto ? null : redondear(costo_total / cantidad),
+      costo_total: sinCosto ? null : costo_total,
+      nuevoCosto: sinCosto ? undefined : { total: costo_total },
       motivo,
       usuario_id: usuario.id,
       usuario_nombre: usuario.nombre,

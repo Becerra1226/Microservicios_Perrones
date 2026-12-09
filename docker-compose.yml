@@ -129,6 +129,9 @@ services:
       PORT: 3006
       TZ: America/Bogota
       JWT_SECRET: ${JWT_SECRET:?Falta JWT_SECRET, copia .env.example a .env y completa el valor}
+      # Al dar ingreso a un insumo, la compra se anota como gasto en turnos (por HTTP, al momento de usarse;
+      # si turnos no responde, el ingreso igual queda y se avisa). Turnos NO es depends_on: sin ciclos.
+      TURNOS_URL: http://turnos:3005
       # La misma clave de ordenes: inventario la exige cuando ordenes descuenta o devuelve insumos
       INTERNAL_KEY: ${INTERNAL_KEY:?Falta INTERNAL_KEY, agregala al .env (mira .env.example)}
     depends_on:

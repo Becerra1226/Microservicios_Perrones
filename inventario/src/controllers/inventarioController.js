@@ -3,6 +3,7 @@ const router = express.Router();
 
 const modelo = require("../models/inventarioModel");
 const v = require("./validar");
+const turnos = require("../utils/turnos");
 
 const { InventarioError } = modelo;
 const TIPOS = ["COMPRADO", "PRODUCIDO"];
@@ -120,18 +121,95 @@ router.get("/inventario/insumos/:id/movimientos", async (req, res) => {
 });
 
 // ---------- Entradas, mermas, producción y conteo ----------
-// Compra o entrada de mercancía: { insumo_id, cantidad, costo_total, nota? }
+// Compra o entrada de mercancía: { insumo_id, cantidad, pago, costo_total?, nota? }
+//
+// `pago` dice cómo se pagó y de ahí sale el gasto:
+//   CAJA            efectivo de la caja  -> gasto del turno abierto, en efectivo (baja la caja)
+//   TARJETA         con tarjeta          -> gasto del turno abierto, con tarjeta
+//   TRANSFERENCIA   por transferencia    -> gasto del turno abierto, por transferencia
+//   FUERA_DE_CAJA   no salió de la caja (lo pagó el jefe, ya venía pago) -> gasto sin turno
+// Cuando se sabe el costo (`costo_total`, pesos enteros) la compra se anota siempre como gasto, y con
+// el costo se calcula el costo promedio. Solo con FUERA_DE_CAJA y un turno abierto se puede dejar sin
+// costo: el stock sube, el costo promedio no cambia y no se anota ningún gasto. Sin turno abierto el
+// costo es obligatorio para que la compra no se pierda de las estadísticas.
+// Si no se puede anotar el gasto, la entrada igual queda registrada y la respuesta trae el aviso.
+const PAGOS = {
+  CAJA: { metodo_pago: "EFECTIVO", desde_caja: true },
+  TARJETA: { metodo_pago: "TARJETA", desde_caja: true },
+  TRANSFERENCIA: { metodo_pago: "TRANSFERENCIA", desde_caja: true },
+  FUERA_DE_CAJA: { metodo_pago: "EFECTIVO", desde_caja: false },
+};
+const MAX_PESOS = 99999999;
+
+function leerCostoEnPesos(valor) {
+  if (valor === undefined || valor === null || valor === "") return null;
+  const n = typeof valor === "number" ? valor : /^\d+$/.test(String(valor).trim()) ? Number(String(valor).trim()) : NaN;
+  if (!Number.isSafeInteger(n) || n <= 0 || n > MAX_PESOS) {
+    throw new InventarioError(400, "Lo que se pagó debe ser un valor en pesos enteros, mayor que cero");
+  }
+  return n;
+}
+
+const formatoCantidad = (n) => Number(n).toLocaleString("es-CO", { maximumFractionDigits: 4 });
+
 router.post("/inventario/entradas", async (req, res) => {
   try {
     const b = req.body || {};
-    const resultado = await modelo.registrarCompra({
-      insumo_id: v.id(b.insumo_id),
-      cantidad: v.cantidad(b.cantidad),
-      costo_total: v.cantidad(b.costo_total, "El costo total", { permitirCero: true }),
-      motivo: v.texto(b.nota, "La nota", { obligatorio: false }),
-      usuario: quien(req),
-    });
-    res.status(201).json(resultado);
+    const insumo_id = v.id(b.insumo_id);
+    const cantidad = v.cantidad(b.cantidad);
+    const nota = v.texto(b.nota, "La nota", { obligatorio: false });
+    const pago = typeof b.pago === "string" && Object.hasOwn(PAGOS, b.pago) ? PAGOS[b.pago] : null;
+    if (!pago) throw new InventarioError(400, "Indica cómo se pagó: CAJA, TARJETA, TRANSFERENCIA o FUERA_DE_CAJA");
+    const costo_total = leerCostoEnPesos(b.costo_total);
+    const authorization = req.headers.authorization;
+
+    if (costo_total === null) {
+      if (pago.desde_caja) throw new InventarioError(400, "Escribe cuánto se pagó en total");
+      // Sin costo solo se acepta si hay turno abierto; si no, la compra se perdería de los gastos
+      let hayTurno;
+      try {
+        hayTurno = await turnos.tieneTurnoAbierto(authorization);
+      } catch (error) {
+        if (error instanceof turnos.ErrorDeTurnos) {
+          throw new InventarioError(error.status, `No se pudo comprobar si hay un turno abierto. ${error.message}`);
+        }
+        throw error;
+      }
+      if (!hayTurno) {
+        throw new InventarioError(
+          400,
+          "No hay un turno abierto. Escribe cuánto se pagó para que la compra quede anotada como gasto.",
+        );
+      }
+    }
+
+    const resultado = await modelo.registrarCompra({ insumo_id, cantidad, costo_total, motivo: nota, usuario: quien(req) });
+
+    let gasto = { estado: "NINGUNO" };
+    if (costo_total !== null) {
+      const motivo = `Compra de inventario: ${formatoCantidad(cantidad)} ${resultado.insumo.unidad} de ${resultado.insumo.nombre}${
+        nota ? ` (${nota})` : ""
+      }`.slice(0, 255);
+      try {
+        const anotado = await turnos.anotarGastoDeCompra({ motivo, valor: costo_total, ...pago }, authorization);
+        gasto = {
+          estado: anotado.en_turno ? "TURNO" : "SIN_TURNO",
+          gasto_id: anotado.gasto_id,
+          // Quería salir de la caja pero no hay turno: se avisa que no quedó dentro de ningún turno
+          ...(pago.desde_caja && !anotado.en_turno ? { aviso: "No tienes un turno abierto, así que no quedó como gasto de un turno: quedó como gasto sin turno." } : {}),
+        };
+      } catch (error) {
+        if (!(error instanceof turnos.ErrorDeTurnos)) console.error(error);
+        gasto = {
+          estado: "ERROR",
+          aviso: `La entrada quedó registrada, pero no se pudo anotar el gasto${
+            error instanceof turnos.ErrorDeTurnos ? ` (${error.message})` : ""
+          }. Anótalo a mano.`,
+        };
+      }
+    }
+
+    res.status(201).json({ ...resultado, gasto });
   } catch (error) {
     responderError(res, error, "Error al registrar la entrada");
   }

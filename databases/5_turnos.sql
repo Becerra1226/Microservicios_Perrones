@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS `turnos` (
   `efectivo_retirado` decimal(12,2) DEFAULT NULL,
   `comprobantes_total` decimal(12,2) DEFAULT NULL,
   `comprobantes_cantidad` int(11) DEFAULT NULL,
+  `comprobantes_nota` varchar(255) DEFAULT NULL,
   `datafono_total` decimal(12,2) DEFAULT NULL,
   `devoluciones_efectivo` decimal(12,2) DEFAULT NULL,
   `devoluciones_tarjeta` decimal(12,2) DEFAULT NULL,

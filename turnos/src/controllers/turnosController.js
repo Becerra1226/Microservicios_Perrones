@@ -60,6 +60,7 @@ function darFormato(fila) {
     efectivo_retirado: numero(fila.efectivo_retirado),
     comprobantes_total: numero(fila.comprobantes_total),
     comprobantes_cantidad: numero(fila.comprobantes_cantidad),
+    comprobantes_nota: fila.comprobantes_nota ?? null,
     datafono_total: numero(fila.datafono_total),
     devoluciones_efectivo: numero(fila.devoluciones_efectivo),
     devoluciones_tarjeta: numero(fila.devoluciones_tarjeta),
@@ -289,6 +290,8 @@ async function resumenMovimientosEfectivo(turno_id) {
 }
 
 // Texto opcional de hasta MAX_NOTAS caracteres: devuelve { texto } o { error }
+const MIN_NOTA_COMPROBANTES = 3;
+
 function validarTexto(valor, nombre) {
   if (valor === undefined || valor === null) return { texto: null };
   if (typeof valor !== "string" || valor.trim().length > MAX_NOTAS) {
@@ -801,7 +804,7 @@ router.post("/turnos/abrir", async (req, res) => {
 // Cerrar un turno: cuenta del efectivo, cuadre contra las ventas y foto final.
 // =====================================
 async function cerrarElTurno(req, res, turno) {
-  const { conteo, incluye_base, notas, deja_en_caja } = req.body || {};
+  const { conteo, incluye_base, notas, deja_en_caja, comprobantes_nota } = req.body || {};
 
   const resultado = validarConteo(conteo);
   if (resultado.error) {
@@ -816,6 +819,11 @@ async function cerrarElTurno(req, res, turno) {
   const textoNotas = validarTexto(notas, "Las notas");
   if (textoNotas.error) {
     return res.status(400).json({ error: textoNotas.error });
+  }
+
+  const textoComprobantes = validarTexto(comprobantes_nota, "La nota de los comprobantes");
+  if (textoComprobantes.error) {
+    return res.status(400).json({ error: textoComprobantes.error });
   }
 
   const datafono = validarDatafono(req.body || {});
@@ -858,6 +866,20 @@ async function cerrarElTurno(req, res, turno) {
   const contado = resultado.total;
   const comprobantes = await resumenComprobantes(turno.id);
 
+  // Hubo transferencias (netas de lo devuelto) y no se anotó ningún comprobante: no se bloquea el cierre,
+  // pero quien cierra tiene que dejar escrito por qué (se le olvidó, no llegaron...) para quien revisa.
+  const transferenciasNetas =
+    Number(resumen.por_metodo?.TRANSFERENCIA?.total || 0) - devuelto(resumen, "TRANSFERENCIA");
+  const sinComprobantes = transferenciasNetas > 0 && comprobantes.cantidad === 0;
+  if (sinComprobantes && (!textoComprobantes.texto || textoComprobantes.texto.length < MIN_NOTA_COMPROBANTES)) {
+    return res.status(400).json({
+      error:
+        "Hubo transferencias y no anotaste ningún comprobante: escribe por qué " +
+        `(mínimo ${MIN_NOTA_COMPROBANTES} caracteres) o anota los comprobantes`,
+      codigo: "NOTA_COMPROBANTES_REQUERIDA",
+    });
+  }
+
   const cerrado = await turnosModel.cerrarTurno(turno.id, {
     cerrado_por: nombreDe(req.usuario),
     facturas: Number(resumen.facturas),
@@ -874,6 +896,7 @@ async function cerrarElTurno(req, res, turno) {
     efectivo_retirado: contado - deja,
     comprobantes_total: comprobantes.total,
     comprobantes_cantidad: comprobantes.cantidad,
+    comprobantes_nota: sinComprobantes ? textoComprobantes.texto : null,
     datafono_total: datafono.total,
     devoluciones_efectivo: devuelto(resumen, "EFECTIVO"),
     devoluciones_tarjeta: devuelto(resumen, "TARJETA"),

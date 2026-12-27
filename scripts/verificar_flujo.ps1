@@ -909,6 +909,7 @@ if (($lt.Status -eq 200) -and $lt.Data.token) {
         Check "el cierre guardo las notas" ($tc2.notas -eq "prueba automatica")
         Check "el cierre guardo lo que se deja (50000) y lo que se retira (50000)" (([int64]$tc2.efectivo_deja -eq 50000) -and ([int64]$tc2.efectivo_retirado -eq 50000))
         Check "el cierre guardo los comprobantes (2 por 25000)" (([int]$tc2.comprobantes_cantidad -eq 2) -and ([int64]$tc2.comprobantes_total -eq 25000))
+        Check "con comprobantes anotados no se guarda ninguna razon" ($null -eq $tc2.comprobantes_nota)
         Check "el cierre guardo el total que dijo el datafono (el precio)" ([int64]$tc2.datafono_total -eq $precio)
       }
       Check "ya no hay turno abierto" ($null -eq (Invoke-Api "GET" "$TurnosUrl/turnos/actual" $null $tt $null).Data.turno)
@@ -1142,13 +1143,19 @@ if (($la.Status -eq 200) -and $la.Data.token) {
       $esperadoFinal = [int64]$cuadreFinal.Data.esperado_con_base
       Check "antes de cerrar: esperado = base + 1 venta en efectivo (A se devolvio, C cambio de metodo)" ($esperadoFinal -eq ($base + $precio)) ("esperado " + $esperadoFinal)
       Resolver-Abiertos $token
-      $cierreA = Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{}; incluye_base = $true; deja_en_caja = 0; datafono_total = $precio; notas = "cierre de prueba de anulaciones" } $ta2 $null
+      # hubo una transferencia (la venta C que cambio de metodo) y ningun comprobante: hay que dejar escrito por que
+      $sinNota = Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{}; incluye_base = $true; deja_en_caja = 0; datafono_total = $precio } $ta2 $null
+      Check "hubo transferencias y ningun comprobante: cerrar sin la razon -> 400 NOTA_COMPROBANTES_REQUERIDA" (($sinNota.Status -eq 400) -and ($sinNota.Data.codigo -eq "NOTA_COMPROBANTES_REQUERIDA")) ("estado " + $sinNota.Status + " " + $sinNota.Text)
+      Check "una razon de 2 letras tampoco -> 400" ((Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{}; incluye_base = $true; deja_en_caja = 0; datafono_total = $precio; comprobantes_nota = "ab" } $ta2 $null).Status -eq 400)
+      Check "ninguno de esos intentos cerro el turno" ($null -ne (Invoke-Api "GET" "$TurnosUrl/turnos/actual" $null $ta2 $null).Data.turno)
+      $cierreA = Invoke-Api "POST" "$TurnosUrl/turnos/cerrar" @{ conteo = @{}; incluye_base = $true; deja_en_caja = 0; datafono_total = $precio; notas = "cierre de prueba de anulaciones"; comprobantes_nota = "Prueba automatica: no se anotaron comprobantes" } $ta2 $null
       Check "cerrar el turno con una solicitud pendiente -> 200" ($cierreA.Status -eq 200) ("estado " + $cierreA.Status + " " + $cierreA.Text)
       if ($cierreA.Status -eq 200) {
         $tc = $cierreA.Data.turno
         Check "la foto del cierre guarda el efectivo esperado ya descontado" ([int64]$tc.efectivo_esperado -eq $esperadoFinal)
         Check "la foto guarda lo devuelto: efectivo y tarjeta" (([int64]$tc.devoluciones_efectivo -eq $precio) -and ([int64]$tc.devoluciones_tarjeta -eq $precio) -and ([int64]$tc.devoluciones_transferencia -eq 0)) ("ef " + $tc.devoluciones_efectivo + " ta " + $tc.devoluciones_tarjeta)
         Check "la foto guarda las solicitudes que quedaron pendientes (1)" ([int64]$tc.solicitudes_pendientes -eq 1)
+        Check "la foto guarda la razon de que no hubiera comprobantes" ($tc.comprobantes_nota -eq "Prueba automatica: no se anotaron comprobantes") ("nota " + $tc.comprobantes_nota)
         Check "las ventas del turno cerrado siguen brutas (3 en efectivo se vendieron al cobrar; una paso a transferencia)" ([int64]$tc.total_ventas -eq (5 * $precio))
 
         # --- cancelaciones de un turno: cada cajero ve solo las suyas; el ADMIN, las de cualquiera ---

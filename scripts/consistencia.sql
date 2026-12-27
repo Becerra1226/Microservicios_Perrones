@@ -361,3 +361,13 @@ FROM inventario.movimientos a
 LEFT JOIN inventario.movimientos c ON c.id = a.anula_id
 WHERE a.tipo = 'ANULACION_COMPRA'
   AND (c.id IS NULL OR c.anulado_por_id <> a.id OR a.motivo IS NULL OR CHAR_LENGTH(TRIM(a.motivo)) < 3);
+
+SELECT '49. (informativo) Turnos cerrados con transferencias, sin ningun comprobante y sin la razon (los anteriores a la migracion 019 salen aqui y es normal)' AS revision;
+SELECT id, usuario_nombre, cerrado_en, ventas_transferencia, devoluciones_transferencia
+FROM turnos.turnos
+WHERE estado = 'CERRADO'
+  AND ventas_transferencia - COALESCE(devoluciones_transferencia, 0) > 0
+  AND COALESCE(comprobantes_cantidad, 0) = 0
+  AND comprobantes_nota IS NULL
+ORDER BY id DESC
+LIMIT 20;

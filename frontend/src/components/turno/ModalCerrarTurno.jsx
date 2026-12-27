@@ -67,7 +67,7 @@ function ModalCerrarTurno({ onCerrar }) {
   if (cerrado) {
     return (
       <Modal titulo="Turno cerrado" onCerrar={onCerrar}>
-        <ResumenCierre turno={cerrado} destacarFondo />
+        <ResumenCierre turno={cerrado} destacarFondo gastos={cuadre?.gastos?.lista} />
       </Modal>
     );
   }

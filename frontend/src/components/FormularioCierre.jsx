@@ -36,6 +36,7 @@ function datosIniciales(guardado, datafonoSinVentas) {
     incluyeBase: typeof g.incluyeBase === "boolean" ? g.incluyeBase : true,
     dejaTexto: typeof g.dejaTexto === "string" ? g.dejaTexto : null,
     notas: typeof g.notas === "string" ? g.notas : "",
+    notaComprobantes: typeof g.notaComprobantes === "string" ? g.notaComprobantes : "",
     datafonoTotal:
       typeof g.datafonoTotal === "string" ? g.datafonoTotal : datafonoSinVentas ? "0" : "",
     aunNo: Array.isArray(g.aunNo) ? g.aunNo : [],
@@ -94,6 +95,7 @@ function FormularioCierre({
   const [incluyeBase, setIncluyeBase] = useState(inicial.incluyeBase);
   const [dejaTexto, setDejaTexto] = useState(inicial.dejaTexto); // null = todavía se usa la sugerencia
   const [notas, setNotas] = useState(inicial.notas);
+  const [notaComprobantes, setNotaComprobantes] = useState(inicial.notaComprobantes);
   const [aunNo, setAunNo] = useState(inicial.aunNo); // devoluciones que el cajero dijo "Aún no"
   const [verNota, setVerNota] = useState(inicial.notas !== ""); // la nota queda escondida hasta que se pide
   const [guardadoEn, setGuardadoEn] = useState(borrador?.actualizado_en || null);
@@ -104,6 +106,9 @@ function FormularioCierre({
   const devueltoEfectivo = devuelto("EFECTIVO");
   const ventasEfectivo = ventas.por_metodo.EFECTIVO.total - devueltoEfectivo;
   const transferencias = ventas.por_metodo.TRANSFERENCIA;
+  // Hubo transferencias (ya sin lo devuelto) y no hay ningún comprobante: se puede cerrar igual, pero hay que decir por qué
+  const necesitaNotaComprobantes = transferencias.total - devuelto("TRANSFERENCIA") > 0 && comprobantes.cantidad === 0;
+  const faltaNotaComprobantes = necesitaNotaComprobantes && notaComprobantes.trim().length < 3;
   const tarjeta = {
     ...ventas.por_metodo.TARJETA,
     total: ventas.por_metodo.TARJETA.total - devuelto("TARJETA"),
@@ -148,7 +153,7 @@ function FormularioCierre({
   const falta = datafonoTotal === "";
 
   // ---- Guardado del avance ----
-  const actual = JSON.stringify({ conteo, incluyeBase, dejaTexto, notas, datafonoTotal, aunNo });
+  const actual = JSON.stringify({ conteo, incluyeBase, dejaTexto, notas, notaComprobantes, datafonoTotal, aunNo });
   const ultimoGuardado = useRef(JSON.stringify(inicial));
   const ultimoVisto = useRef(actual);
 
@@ -190,6 +195,7 @@ function FormularioCierre({
     setIncluyeBase(limpio.incluyeBase);
     setDejaTexto(limpio.dejaTexto);
     setNotas(limpio.notas);
+    setNotaComprobantes(limpio.notaComprobantes);
     setVerNota(false);
     setDatafonoTotal(limpio.datafonoTotal);
     setAunNo(limpio.aunNo);
@@ -201,12 +207,13 @@ function FormularioCierre({
 
   const enviar = (e) => {
     e.preventDefault();
-    if (dejaDeMas || falta || abiertos > 0 || sinResponder) return;
+    if (dejaDeMas || falta || faltaNotaComprobantes || abiertos > 0 || sinResponder) return;
     onConfirmar({
       conteo: conteoParaEnviar(conteo),
       incluye_base: incluyeBase,
       deja_en_caja: deja,
       notas: notas.trim() || undefined,
+      comprobantes_nota: necesitaNotaComprobantes ? notaComprobantes.trim() : undefined,
       datafono_total: Number(datafonoTotal),
     });
   };
@@ -384,6 +391,25 @@ function FormularioCierre({
           puedeAnotar={puedeAnotar}
           deshabilitado={ocupado}
         />
+        {necesitaNotaComprobantes && (
+          <div className="space-y-1 rounded-xl border border-amber-200 bg-amber-50 p-3">
+            <label htmlFor="nota-comprobantes" className="block text-sm font-semibold text-amber-900">
+              Hubo transferencias y no anotaste ningún comprobante. ¿Por qué?
+            </label>
+            <input
+              id="nota-comprobantes"
+              type="text"
+              value={notaComprobantes}
+              onChange={(e) => setNotaComprobantes(e.target.value)}
+              maxLength={255}
+              disabled={ocupado}
+              placeholder="Por ejemplo: se me olvidó anotarlos, los comprobantes no llegaron"
+              aria-label="Por qué no hay comprobantes"
+              className="block w-full rounded-lg border border-amber-300 bg-white px-3 py-2 text-sm"
+            />
+            <p className="text-xs text-amber-800">Puedes cerrar igual, pero la razón queda escrita en el cierre para quien lo revise.</p>
+          </div>
+        )}
       </Paso>
 
       <Paso numero={5} titulo="Datáfono (obligatorio)">
@@ -453,6 +479,12 @@ function FormularioCierre({
         </p>
       )}
 
+      {faltaNotaComprobantes && (
+        <p className="text-right text-sm font-semibold text-amber-600">
+          Para cerrar anota los comprobantes o escribe por qué no hay (paso 4).
+        </p>
+      )}
+
       <div className="flex justify-end gap-2">
         <button
           type="button"
@@ -464,7 +496,7 @@ function FormularioCierre({
         </button>
         <button
           type="submit"
-          disabled={ocupado || dejaDeMas || falta || abiertos > 0 || sinResponder}
+          disabled={ocupado || dejaDeMas || falta || faltaNotaComprobantes || abiertos > 0 || sinResponder}
           className="flex cursor-pointer items-center gap-2 rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-60"
         >
           {ocupado && <Loader2 className="h-4 w-4 animate-spin" />}

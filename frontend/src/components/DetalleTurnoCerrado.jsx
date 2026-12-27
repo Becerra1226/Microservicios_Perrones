@@ -80,7 +80,7 @@ function DetalleTurnoCerrado({
 
       {pestana === "cuadre" && (
         <div className="space-y-4">
-          <ResumenCierre turno={turno} />
+          <ResumenCierre turno={turno} gastos={gastos?.lista} />
 
           {gastos && gastos.lista.length > 0 && (
             <div className="space-y-2 rounded-xl border border-slate-200 p-4">
@@ -93,6 +93,7 @@ function DetalleTurnoCerrado({
                     <span className="min-w-0">
                       <span className="block truncate font-medium text-slate-800">{g.motivo}</span>
                       <span className="block text-xs text-slate-400">
+                        {g.categoria ? `${g.categoria} · ` : ""}
                         {nombreDeMetodo(g.metodo_pago)} · {soloHora(g.creado_en)} · {g.registrado_por}
                       </span>
                     </span>

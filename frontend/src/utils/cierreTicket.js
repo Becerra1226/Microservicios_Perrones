@@ -51,7 +51,7 @@ const TEXTOS_DATAFONO = {
 
 // Las secciones del ticket como datos: [{ titulo, filas: [{ t, v, fuerte }], notas: [texto], resultado }]
 // (separado del HTML para poder probarlo sin navegador).
-export function seccionesDeCierre(turno) {
+export function seccionesDeCierre(turno, { gastos = null } = {}) {
   const t = turno || {};
   const secciones = [];
 
@@ -145,7 +145,7 @@ export function seccionesDeCierre(turno) {
         { t: "Cobradas", v: formatoPesos(num(t.ventas_transferencia)) },
         { t: `Comprobantes (${num(t.comprobantes_cantidad)})`, v: formatoPesos(num(t.comprobantes_total)) },
       ],
-      notas: [],
+      notas: t.comprobantes_nota ? [`Sin comprobantes: ${t.comprobantes_nota}`] : [],
       resultado: textoResultado(num(t.comprobantes_total) - num(t.ventas_transferencia), TEXTOS_TRANSFERENCIAS),
     });
   }
@@ -161,6 +161,23 @@ export function seccionesDeCierre(turno) {
       ],
       notas: ["Solo los gastos en efectivo bajan lo que debia haber en la caja."],
     });
+
+    // Por categoria: solo si la lista de gastos coincide con lo que quedo guardado en el cierre (si despues
+    // se quito algun gasto, los totales ya no cuadrarian y es mejor no mostrar un desglose engañoso)
+    const lista = Array.isArray(gastos) ? gastos : [];
+    const sumaLista = lista.reduce((s, g) => s + num(g.valor), 0);
+    if (lista.length > 0 && lista.length === num(t.gastos_cantidad) && sumaLista === gastosTotal) {
+      const porCategoria = new Map();
+      for (const g of lista) {
+        const nombre = g.categoria || "Sin categoria";
+        porCategoria.set(nombre, (porCategoria.get(nombre) || 0) + num(g.valor));
+      }
+      secciones.push({
+        titulo: "Gastos por categoria",
+        filas: [...porCategoria.entries()].map(([nombre, total]) => ({ t: nombre, v: formatoPesos(total) })),
+        notas: [],
+      });
+    }
   }
 
   if (retiros > 0 || ingresos > 0) {
@@ -202,9 +219,9 @@ export function seccionesDeCierre(turno) {
 }
 
 // El documento completo del ticket (todo lo que viene de usuarios va escapado).
-export function htmlCierre(turno, { negocio = "Perrones", impreso = new Date() } = {}) {
+export function htmlCierre(turno, { negocio = "Perrones", impreso = new Date(), gastos = null } = {}) {
   const t = turno || {};
-  const cuerpo = seccionesDeCierre(t)
+  const cuerpo = seccionesDeCierre(t, { gastos })
     .map(
       (s) =>
         `<div class="sep"></div><div class="titulo">${escapar(s.titulo)}</div>` +
@@ -255,7 +272,7 @@ ${cuerpo}
 
 // Imprime el cierre en una ventana oculta (no cambia la pantalla). Nunca lanza error:
 // el turno ya está cerrado, imprimir es un extra. Devuelve si se pudo abrir.
-export function imprimirCierre(turno, doc = document) {
+export function imprimirCierre(turno, doc = document, { gastos = null } = {}) {
   try {
     const marco = doc.createElement("iframe");
     marco.setAttribute("aria-hidden", "true");
@@ -269,7 +286,7 @@ export function imprimirCierre(turno, doc = document) {
       }
       setTimeout(() => marco.remove(), 60000);
     };
-    marco.srcdoc = htmlCierre(turno);
+    marco.srcdoc = htmlCierre(turno, { gastos });
     doc.body.appendChild(marco);
     return true;
   } catch {

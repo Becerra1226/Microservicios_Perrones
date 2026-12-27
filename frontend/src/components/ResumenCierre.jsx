@@ -35,7 +35,8 @@ const Bloque = ({ titulo, children }) => (
 // Foto de un turno ya cerrado: apertura, ventas por método, cuadre del efectivo,
 // dinero que quedó en la caja, transferencias y conteo de billetes.
 // destacarFondo: resalta cuánto quedó en la caja (para mostrarlo justo al cerrar)
-function ResumenCierre({ turno, destacarFondo = false }) {
+// gastos: la lista de gastos del turno (opcional); solo la usa el ticket impreso para sumar por categoría
+function ResumenCierre({ turno, destacarFondo = false, gastos = null }) {
   const conteo = turno.conteo_cierre || {};
   const lineas = DENOMINACIONES.filter((d) => Number(conteo[d.valor]) > 0);
   const hayFondo = turno.efectivo_deja !== null && turno.efectivo_deja !== undefined;
@@ -60,7 +61,7 @@ function ResumenCierre({ turno, destacarFondo = false }) {
     <div className="space-y-4">
       <button
         type="button"
-        onClick={() => imprimirCierre(turno)}
+        onClick={() => imprimirCierre(turno, document, { gastos })}
         className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
       >
         <Printer className="h-4 w-4" />
@@ -213,6 +214,12 @@ function ResumenCierre({ turno, destacarFondo = false }) {
               textos={TEXTOS_COMPROBANTES}
             />
           </div>
+          {turno.comprobantes_nota && (
+            <p className="rounded-lg bg-amber-50 p-2 text-sm text-amber-800">
+              <span className="font-semibold">Sin comprobantes: </span>
+              {turno.comprobantes_nota}
+            </p>
+          )}
         </Bloque>
       )}
 

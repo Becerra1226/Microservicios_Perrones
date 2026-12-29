@@ -83,8 +83,10 @@ function Check($nombre, $condicion, $detalle) {
 function Titulo($texto) { Write-Host ""; Write-Host $texto -ForegroundColor Cyan }
 
 # Llama a la API y devuelve @{ Status; Data; Text } sin lanzar error en 4xx/5xx
-function Invoke-Api($Method, $Url, $Body, $Token, $Key, $Clave = $null) {
+# Devuelve @{ Status; Data; Text; Headers }. $Extra: encabezados adicionales (por ejemplo Origin).
+function Invoke-Api($Method, $Url, $Body, $Token, $Key, $Clave = $null, $Extra = $null) {
   $headers = @{}
+  if ($Extra) { foreach ($k in $Extra.Keys) { $headers[$k] = $Extra[$k] } }
   if ($Token) { $headers["Authorization"] = "Bearer $Token" }
   if ($Key) { $headers["Idempotency-Key"] = $Key }
   if ($Clave) { $headers["X-Clave-Interna"] = $Clave }
@@ -96,16 +98,19 @@ function Invoke-Api($Method, $Url, $Body, $Token, $Key, $Clave = $null) {
   }
   $status = 0
   $text = ""
+  $cabeceras = $null
   try {
     $r = Invoke-WebRequest @params
     $status = [int]$r.StatusCode
     $text = $r.Content
+    $cabeceras = $r.Headers
   } catch {
     $resp = $_.Exception.Response
     if ($null -eq $resp) {
-      return @{ Status = 0; Data = $null; Text = $_.Exception.Message }
+      return @{ Status = 0; Data = $null; Text = $_.Exception.Message; Headers = $null }
     }
     $status = [int]$resp.StatusCode
+    $cabeceras = $resp.Headers
     $text = $_.ErrorDetails.Message
     if (-not $text) {
       try {
@@ -116,7 +121,16 @@ function Invoke-Api($Method, $Url, $Body, $Token, $Key, $Clave = $null) {
   }
   $data = $null
   if ($text) { try { $data = $text | ConvertFrom-Json } catch { $data = $null } }
-  return @{ Status = $status; Data = $data; Text = $text }
+  return @{ Status = $status; Data = $data; Text = $text; Headers = $cabeceras }
+}
+
+# ¿La respuesta trae ese encabezado? (funciona con las cabeceras de Windows PowerShell 5.1 y de PowerShell 7)
+function Tiene-Cabecera($cabeceras, $nombre) {
+  if ($null -eq $cabeceras) { return $false }
+  if ($cabeceras.PSObject.Methods.Name -contains "ContainsKey") { return [bool]$cabeceras.ContainsKey($nombre) }
+  if ($cabeceras.PSObject.Properties.Name -contains "AllKeys") { return [bool]($cabeceras.AllKeys -contains $nombre) }
+  if ($cabeceras.PSObject.Methods.Name -contains "Contains") { return [bool]$cabeceras.Contains($nombre) }
+  return $false
 }
 
 function Nueva-Orden($token, $productoId, $cantidad) {
@@ -1803,6 +1817,95 @@ if (($gcBase.Status -eq 0) -or ($gcBase.Status -eq 404)) {
   }
 }
 
+Titulo "14d. Auditoria (quien hizo que y cuando)"
+# El script lleva rato corriendo y cada token dura 15 minutos: se entra de nuevo como administrador
+$reLogin = Invoke-Api "POST" "$UsuariosUrl/usuarios/login" @{ correo = $Correo; password = $Password } $null $null
+if (($reLogin.Status -eq 200) -and $reLogin.Data.token) { $token = $reLogin.Data.token }
+$audBase = Invoke-Api "GET" "$UsuariosUrl/auditoria?limite=1" $null $token $null
+if (($audBase.Status -eq 0) -or ($audBase.Status -eq 404)) {
+  Write-Host "  (no existe la ruta de auditoria en ${UsuariosUrl}: se omite esta parte. Aplica la migracion 020 y reconstruye usuarios y los demas servicios)" -ForegroundColor Yellow
+} else {
+  # Las anotaciones se mandan sin esperar la respuesta: se da un momento para que lleguen todas
+  Start-Sleep -Milliseconds 2000
+  $hoyAud = (Get-Date).ToString("yyyy-MM-dd")
+  Check "ADMIN consulta la auditoria -> 200 (si da 500: falta aplicar la migracion 020)" (($audBase.Status -eq 200) -and ($null -ne $audBase.Data.total)) ("estado " + $audBase.Status + " " + $audBase.Text)
+  Check "sin token no se ve la auditoria -> 401" ((Invoke-Api "GET" "$UsuariosUrl/auditoria" $null $null $null).Status -eq 401)
+  if ($tcp) {
+    $rCaj = Invoke-Api "GET" "$UsuariosUrl/auditoria" $null $tcp $null
+    if ($rCaj.Status -eq 401) { Write-Host "  (omitido: la sesion del cajero de prueba ya vencio; el 403 de un cajero tambien lo cubre la seccion de usuarios)" -ForegroundColor Yellow }
+    else { Check "un cajero no ve la auditoria -> 403" ($rCaj.Status -eq 403) ("estado " + $rCaj.Status) }
+  }
+  Check "el navegador no puede anotar (sin la clave interna) -> 403" ((Invoke-Api "POST" "$UsuariosUrl/auditoria" @{ servicio = "turnos"; accion = "PRUEBA_VERIFICAR" } $token $null).Status -eq 403)
+  Check "la auditoria no se puede editar ni borrar: PATCH y DELETE no existen" (((Invoke-Api "PATCH" "$UsuariosUrl/auditoria/1" @{ detalle = "x" } $token $null $ClaveInterna).Status -eq 404) -and ((Invoke-Api "DELETE" "$UsuariosUrl/auditoria/1" $null $token $null $ClaveInterna).Status -eq 404))
+
+  # Filtros mal escritos
+  Check "fecha mal escrita -> 400" ((Invoke-Api "GET" "$UsuariosUrl/auditoria?desde=2026-13-45" $null $token $null).Status -eq 400)
+  Check "limite de 500 -> 400" ((Invoke-Api "GET" "$UsuariosUrl/auditoria?limite=500" $null $token $null).Status -eq 400)
+  Check "accion en minusculas -> 400" ((Invoke-Api "GET" "$UsuariosUrl/auditoria?accion=turno" $null $token $null).Status -eq 400)
+
+  # Lo que hizo el propio script quedo anotado, con quien y cuando
+  $esperadas = @(
+    @{ accion = "SESION_INICIADA"; texto = "los inicios de sesion" },
+    @{ accion = "USUARIO_CREADO"; texto = "el usuario de prueba que se creo" },
+    @{ accion = "PRODUCTO_CREADO"; texto = "los productos de prueba" },
+    @{ accion = "TURNO_ABIERTO"; texto = "los turnos abiertos" },
+    @{ accion = "TURNO_CERRADO"; texto = "los turnos cerrados" },
+    @{ accion = "PEDIDO_CANCELADO"; texto = "los pedidos cancelados" },
+    @{ accion = "SOLICITUD_CREADA"; texto = "las solicitudes de anulacion o devolucion" },
+    @{ accion = "SOLICITUD_APROBADA"; texto = "las solicitudes aprobadas" }
+  )
+  if ($script:gastosProbados) { $esperadas += @{ accion = "GASTO_REGISTRADO"; texto = "los gastos del turno" } }
+  foreach ($e in $esperadas) {
+    $r = Invoke-Api "GET" ("$UsuariosUrl/auditoria?accion=" + $e.accion + "&desde=$hoyAud&hasta=$hoyAud&limite=5") $null $token $null
+    Check ("quedaron anotados " + $e.texto + " (" + $e.accion + ")") (($r.Status -eq 200) -and ([int]$r.Data.total -ge 1) -and ($r.Data.lista[0].usuario_nombre) -and ($r.Data.lista[0].servicio)) ("estado " + $r.Status + " total " + $r.Data.total)
+  }
+
+  # Cada fila trae quien, cuando y que; lo mas nuevo va primero
+  $ult = Invoke-Api "GET" "$UsuariosUrl/auditoria?desde=$hoyAud&hasta=$hoyAud&limite=20" $null $token $null
+  if ($ult.Status -eq 200 -and @($ult.Data.lista).Count -ge 2) {
+    $ids = @($ult.Data.lista | ForEach-Object { [int64]$_.id })
+    $orden = $true; for ($i = 1; $i -lt $ids.Count; $i++) { if ($ids[$i] -ge $ids[$i - 1]) { $orden = $false } }
+    Check "la auditoria va de lo mas nuevo a lo mas viejo" $orden ($ids -join ",")
+    Check "cada fila trae fecha, accion y servicio" ((@($ult.Data.lista | Where-Object { $_.fecha -and $_.accion -and $_.servicio }).Count -eq @($ult.Data.lista).Count))
+    Check "ningun detalle trae undefined, NaN ni [object" ((@($ult.Data.lista | Where-Object { $_.detalle -match 'undefined|NaN|\[object' }).Count -eq 0)) (($ult.Data.lista | Where-Object { $_.detalle -match 'undefined|NaN|\[object' } | ForEach-Object { $_.detalle }) -join " | ")
+  }
+
+  # Paginas
+  $p1 = Invoke-Api "GET" "$UsuariosUrl/auditoria?limite=2&pagina=1" $null $token $null
+  $p2 = Invoke-Api "GET" "$UsuariosUrl/auditoria?limite=2&pagina=2" $null $token $null
+  Check "paginas: la 1 y la 2 traen filas distintas y el total coincide" (($p1.Status -eq 200) -and ($p2.Status -eq 200) -and (@($p1.Data.lista).Count -eq 2) -and ($p1.Data.lista[0].id -ne $p2.Data.lista[0].id) -and ($p1.Data.total -eq $p2.Data.total) -and ([int]$p1.Data.paginas -eq [math]::Ceiling([int]$p1.Data.total / 2)))
+
+  # La persona sale del token: no se puede inventar en el cuerpo (necesita la clave interna)
+  if ($ClaveInterna) {
+    $anot = Invoke-Api "POST" "$UsuariosUrl/auditoria" @{ servicio = "turnos"; accion = "PRUEBA_VERIFICAR"; detalle = "Prueba: la persona sale del token"; usuario_nombre = "Persona Inventada"; rol = "ADMIN" } $token $null $ClaveInterna
+    Check "con la clave interna se puede anotar -> 201" ($anot.Status -eq 201) ("estado " + $anot.Status + " " + $anot.Text)
+    $leer = Invoke-Api "GET" "$UsuariosUrl/auditoria?accion=PRUEBA_VERIFICAR&limite=1" $null $token $null
+    Check "la persona anotada es la del token, no la del cuerpo" (($leer.Status -eq 200) -and ($leer.Data.lista[0].usuario_nombre -ne "Persona Inventada") -and ($leer.Data.lista[0].usuario_nombre)) ("nombre " + $leer.Data.lista[0].usuario_nombre)
+    Check "accion con formato raro -> 400" ((Invoke-Api "POST" "$UsuariosUrl/auditoria" @{ servicio = "turnos"; accion = "x'; DROP TABLE auditoria;--" } $token $null $ClaveInterna).Status -eq 400)
+    Check "servicio inventado -> 400" ((Invoke-Api "POST" "$UsuariosUrl/auditoria" @{ servicio = "otro"; accion = "PRUEBA_VERIFICAR" } $token $null $ClaveInterna).Status -eq 400)
+  } else {
+    Write-Host "  (omitido: anotar con la clave interna no se prueba sin INTERNAL_KEY; pasala con -ClaveInterna o agregala al .env)" -ForegroundColor Yellow
+  }
+
+  # Seguridad de la API: CORS por lista, cabeceras y errores sin detalles
+  $ajeno = Invoke-Api "GET" "$UsuariosUrl/auditoria" $null $null $null $null @{ Origin = "http://sitio-malo.example" }
+  $propio = Invoke-Api "GET" "$UsuariosUrl/auditoria" $null $null $null $null @{ Origin = "http://localhost:5173" }
+  Check "origen ajeno: la API no devuelve permiso CORS" (-not (Tiene-Cabecera $ajeno.Headers "Access-Control-Allow-Origin"))
+  Check "el frontend de desarrollo (localhost:5173) si tiene permiso CORS" (Tiene-Cabecera $propio.Headers "Access-Control-Allow-Origin") "si cambiaste CORS_ORIGENES en el .env, agrega tu origen"
+  Check "la API no dice con que esta hecha (sin X-Powered-By) y trae X-Content-Type-Options" ((-not (Tiene-Cabecera $ajeno.Headers "X-Powered-By")) -and (Tiene-Cabecera $ajeno.Headers "X-Content-Type-Options"))
+  # Se manda el cuerpo tal cual (sin pasar por Invoke-Api, que lo convertiria en un JSON valido)
+  $malo = @{ Status = 0; Text = "" }
+  try {
+    $rm = Invoke-WebRequest -Uri "$UsuariosUrl/usuarios/login" -Method POST -Body "{esto no es json" -ContentType "application/json" -UseBasicParsing
+    $malo.Status = [int]$rm.StatusCode; $malo.Text = $rm.Content
+  } catch {
+    if ($_.Exception.Response) { $malo.Status = [int]$_.Exception.Response.StatusCode; $malo.Text = $_.ErrorDetails.Message }
+  }
+  Check "un JSON mal escrito -> 400 en JSON, sin trazas del servidor" (($malo.Status -eq 400) -and ($malo.Text -match '"error"') -and ($malo.Text -notmatch 'node_modules|SyntaxError|\bat \w')) ("estado " + $malo.Status + " " + $malo.Text)
+  $nada = Invoke-Api "GET" "$UsuariosUrl/ruta-que-no-existe" $null $token $null
+  Check "una ruta que no existe -> 404 en JSON" (($nada.Status -eq 404) -and ($nada.Text -match 'Ruta no encontrada'))
+}
+
 Titulo "14. Coherencia de TODOS los datos (ordenes vs facturas)"
 $ordenes = @((Invoke-Api "GET" "$OrdenesUrl/ordenes" $null $token $null).Data)
 $facturas = @((Invoke-Api "GET" "$FacturacionUrl/facturas" $null $token $null).Data)
@@ -1859,6 +1962,9 @@ if ($idsO) { $sql += "DELETE FROM ordenes.detalle_orden WHERE orden_id IN ($idsO
 if ($idsO) { $sql += "DELETE FROM ordenes.ordenes WHERE id IN ($idsO);" }
 if ($idsT) { $sql += "DELETE FROM turnos.turnos WHERE id IN ($idsT);" }
 $sql += "DELETE FROM usuarios.intentos_login WHERE correo LIKE '%.sesion.prueba@perrones.local';"
+# Lo que la prueba dejo anotado en la auditoria (la tabla es de solo agregar para la aplicacion; esto se hace a mano, en la base)
+# Solo lineas con marca inequivoca de la prueba: las de los usuarios "Prueba ...", las del producto "ZZ prueba..." y las que llevan "verificar_flujo". Las acciones reales no se tocan.
+$sql += "DELETE FROM usuarios.auditoria WHERE accion = 'PRUEBA_VERIFICAR' OR usuario_nombre LIKE 'Prueba%' OR usuario_nombre LIKE 'PruebaAdmin%' OR usuario_nombre LIKE 'PruebaMesero%' OR detalle LIKE '%verificar_flujo%' OR detalle LIKE '%ZZ prueba%' OR detalle LIKE '%prueba%@perrones.local%';"
 if ($script:gastosProbados) {
   # Gastos fijos y categorias de prueba (nombre "ZZ Prueba ..."); los gastos de los turnos se van con su turno
   $sql += "DELETE FROM turnos.gastos_fijos WHERE nombre LIKE 'ZZ Prueba%';"

@@ -91,7 +91,7 @@ Requisitos: **Docker** y **Docker Compose**.
    docker compose up -d --build
    ```
 
-5. Abre <http://localhost:5173> e inicia sesión.
+5. Abre <http://localhost:5173> e inicia sesión. Si lo abres desde otro equipo o el celular (por ejemplo `http://192.168.1.20:5173`), agrega ese origen a `CORS_ORIGENES` en el `.env` y reconstruye los servicios (ver [Seguridad de la API](#seguridad-de-la-api)); sin eso el navegador bloquea las llamadas.
 
 **Usuario inicial (solo para desarrollo):** `admin@perrones.local`. Su contraseña de prueba está en el comentario de `databases/4_usuarios.sql`. **Cámbiala antes de usar el sistema en serio.** Con ese usuario puedes crear los cajeros desde Administración → Usuarios. Las contraseñas deben tener mínimo 8 caracteres, una mayúscula, una minúscula, un número y un carácter especial.
 
@@ -197,6 +197,7 @@ En **Menú → Administración**:
 
 * **Productos:** crear, editar, borrar, cambiar precio y marcar agotado / disponible.
 * **Usuarios:** crear cajeros y administradores, editar y borrar.
+* **Auditoría:** el registro de quién hizo qué y cuándo (cancelaciones, anulaciones, retiros de efectivo, cambios de rol, cierres de turno...), con filtros por fechas, persona, acción y texto. Solo se lee: ver [Auditoría](#auditoría-quién-hizo-qué-y-cuándo).
 * **Mesas:** cambiar la cantidad de mesas (de 1 a 99). No deja quitar una mesa que tenga un pedido abierto.
 * **Turnos:** historial por fechas y estado, con la marca de "base distinta" en las aperturas y lo que dejó cada turno en caja. Al abrir un turno se ve su cuadre y su resumen de ventas con filtro. También puede **cerrar el turno de otro cajero** (por ejemplo, si se fue sin cerrarlo).
 * **Ventas y gastos:** una sola sección con cuatro pestañas y un selector de fechas (hoy, ayer, últimos 7 días, este mes, mes pasado o fechas a elección) que se conserva al cambiar de pestaña.
@@ -277,6 +278,7 @@ Todas las rutas (menos el inicio de sesión) exigen un token válido. Hay tres r
 | Ver estadísticas de gastos, crear gastos fijos, administrar categorías y ver los productos más vendidos | No | Sí |
 | Elegir la categoría al anotar un gasto del turno | Sí | Sí |
 | Cambiar la cantidad de mesas | No | Sí |
+| Ver el registro de auditoría (quién hizo qué) | No | Sí |
 | Resumen de ventas general por fechas | No | Sí |
 | Historial de turnos de todos y cerrar el turno de otro | No | Sí |
 
@@ -291,9 +293,39 @@ Que un botón no aparezca en la pantalla no basta: cualquiera con una sesión pu
 * Cancelar productos o pedidos que no se han pagado ya se rechaza en el servidor si el pedido está pagado (hay que pasar por una solicitud de devolución).
 * `POST /inventario/consumos` (descontar o devolver insumos) tampoco la acepta `inventario` sin la clave interna: solo la llama `ordenes`. El resto del inventario es de ADMIN y CAJERO.
 * `POST /gastos/de-compra` (anotar una compra de inventario como gasto) solo la acepta `turnos` con la clave interna: la llama `inventario` al dar ingreso, reenviando la sesión de quien lo dio. Para eso `inventario` necesita `TURNOS_URL` (ya viene en `docker-compose.yml`).
-* Para cambiar la clave: edita `INTERNAL_KEY` en el `.env` y reconstruye los servicios que la usan (`docker compose up -d --build ordenes facturacion turnos inventario`). Usa una distinta de `JWT_SECRET`.
+* Para cambiar la clave: edita `INTERNAL_KEY` en el `.env` y reconstruye los servicios que la usan (`docker compose up -d --build usuarios productos ordenes facturacion turnos inventario`; `usuarios` y `productos` también la necesitan desde la auditoría). Usa una distinta de `JWT_SECRET`.
 
 Un administrador no puede borrarse a sí mismo ni quitarse el rol de ADMIN (así siempre queda al menos uno).
+
+### Seguridad de la API
+
+Todos los servicios pasan por el mismo filtro (`*/src/middlewares/seguridad.js`) antes de llegar a cualquier ruta:
+
+* **CORS por lista:** solo los orígenes de `CORS_ORIGENES` pueden llamar a la API desde un navegador (por defecto, el frontend de desarrollo `http://localhost:5173` y `http://127.0.0.1:5173`). Si abres el sistema desde otro equipo o el celular por la IP del PC (por ejemplo `http://192.168.1.20:5173`), agrega ese origen al `.env`: `CORS_ORIGENES=http://localhost:5173,http://192.168.1.20:5173`. Las llamadas entre servicios y las herramientas como `curl` no llevan origen y pasan igual (la protección real sigue siendo el token).
+* **Cabeceras de seguridad (helmet):** no se anuncia con qué está hecha la API (sin `X-Powered-By`), se evita que el navegador "adivine" el tipo de archivo y se bloquea el uso de la API dentro de marcos de otras páginas.
+* **Límite de peticiones por IP:** `LIMITE_PETICIONES` por minuto en cada servicio (por defecto 1000, `0` lo apaga) y `LIMITE_LOGIN` (por defecto 30) solo para iniciar sesión, además del bloqueo por correo. Al pasarse responde `429` con `Retry-After`. Las llamadas entre servicios (con la clave interna) no cuentan. El contador vive en memoria de cada servicio: si el servicio se reinicia, empieza de cero. Detrás de un proxy hay que poner `TRUST_PROXY=1`, o todas las peticiones parecerían venir de la IP del proxy.
+* **Errores sin detalles:** un JSON mal escrito responde `400` en JSON, un cuerpo enorme `413`, una ruta que no existe `404` en JSON y cualquier fallo inesperado `500` "Error interno del servidor": nunca se manda la traza ni el texto del error de la base al navegador (queda solo en el log del servidor).
+* **MySQL solo en este equipo:** el puerto 3306 se publica en `127.0.0.1`, así que nadie de la red del restaurante puede conectarse a la base. Los servicios la usan por la red interna de Docker. Para mirarla con un programa de escritorio (por ejemplo DBeaver) sigue sirviendo `localhost:3306`.
+
+### Auditoría (quién hizo qué y cuándo)
+
+Cada acción delicada deja una línea en la tabla `usuarios.auditoria`: la fecha, **quién** (nombre, rol y IP), **qué** (un código como `PEDIDO_CANCELADO`), sobre qué (entidad e id) y un detalle en texto legible ("2 unidad(es) del detalle 15. Motivo: el cliente se arrepintió"). Hay 42 acciones en siete grupos:
+
+| Grupo | Acciones que se anotan |
+|---|---|
+| Sesión y usuarios | inicio de sesión, cuenta bloqueada, usuario creado / editado (cambio de rol y "se cambió la contraseña", sin guardar la contraseña) / eliminado / desbloqueado |
+| Pedidos | pedido cancelado, producto cancelado, cantidad de mesas cambiada |
+| Anulaciones y devoluciones | solicitud creada / aprobada / rechazada, devolución entregada, cambio de producto |
+| Turnos | turno abierto y cerrado (incluye "lo cerró el administrador") |
+| Efectivo y gastos | retiro o ingreso de efectivo (registrado / eliminado), comprobante eliminado, gasto registrado / eliminado, categorías y gastos fijos (creado, editado, cambio de valor, terminado, eliminado) |
+| Inventario | insumo creado / editado / eliminado / archivado, ingreso (registrado / anulado), merma, producción, conteo, receta guardada |
+| Productos | producto creado, editado (con el precio anterior y el nuevo) y eliminado |
+
+Se consulta en **Menú → Administración → Auditoría** (solo ADMIN): filtros por fechas, persona, acción y texto del detalle, de 50 en 50, de lo más nuevo a lo más viejo. Las acciones más delicadas (cancelar, borrar, aprobar una devolución, tocar usuarios o retiros de efectivo, cuentas bloqueadas) salen con un punto ámbar.
+
+* **Solo se agrega.** La aplicación no tiene ninguna ruta para editar o borrar una línea (`PATCH` y `DELETE` sobre `/auditoria` no existen) y no se borra con el tiempo. Quien tenga acceso directo a la base de datos sí podría modificarla: para este tipo de control se complementa con los respaldos.
+* **La persona sale del token, no de lo que mande el cliente.** Los servicios anotan reenviando la sesión de quien hizo la acción, y `POST /auditoria` solo lo acepta con la clave interna: desde el navegador nadie puede anotar ni inventar una línea.
+* **Es de mejor esfuerzo:** cada servicio manda la anotación a `usuarios` sin hacer esperar a quien opera, y reintenta una vez si falla por red. Si `usuarios` estuviera caído justo en ese momento, esa línea se pierde (la acción en sí sí se hizo). A cambio, un fallo de la auditoría nunca bloquea una venta ni un cierre.
 
 ### Sesión y bloqueo de login
 
@@ -370,6 +402,8 @@ Todas las peticiones llevan `Authorization: Bearer <token>` (el token lo entrega
 | `POST /usuarios` | ADMIN | Crear usuario (`nombre, apellido, correo, telefono, password, rol`). |
 | `PATCH /usuarios/:id` | ADMIN | Editar (solo los campos enviados). |
 | `DELETE /usuarios/:id` | ADMIN | Eliminar. |
+| `GET /auditoria` | ADMIN | El registro de auditoría. Filtros: `desde`, `hasta` (AAAA-MM-DD), `usuario_id`, `accion` (en mayúsculas, como `TURNO_CERRADO`), `servicio`, `q` (texto del detalle), `pagina` y `limite` (1 a 200, por defecto 50). Devuelve `{total, pagina, limite, paginas, lista}`, lo más nuevo primero. |
+| `POST /auditoria` | Solo entre servicios (clave interna) | La usan los otros servicios para anotar. La persona se toma del token reenviado, no del cuerpo. No hay `PATCH` ni `DELETE`. |
 
 ### productos (`:3001`)
 
@@ -515,6 +549,7 @@ Si ya tienes datos, aplica solo las migraciones que falten, en orden, de `databa
 | 017 | Retiros e ingresos de efectivo: tabla `turnos.movimientos_efectivo` (tipo, motivo, valor, quién) y la foto del cierre (`retiros_efectivo`, `ingresos_efectivo`, `movimientos_efectivo_cantidad`; los turnos viejos quedan sin esos datos y no los muestran). Se puede repetir sin problema. **Aplícala antes de reconstruir** `turnos`. |
 | 018 | Anular un ingreso de inventario: `inventario.movimientos` acepta el tipo `ANULACION_COMPRA` y suma `anulado_por_id`, `anula_id` y `gasto_id` (los movimientos anteriores quedan en NULL; los ingresos viejos que tenían gasto no están unidos a él). Se puede repetir sin problema. **Aplícala antes de reconstruir** `inventario` y `turnos`. |
 | 019 | Razón cuando no hubo comprobantes: `turnos.comprobantes_nota` (los turnos anteriores quedan en NULL). Se puede repetir sin problema. **Aplícala antes de reconstruir** `turnos`: sin la columna no se puede cerrar ningún turno. |
+| 020 | Auditoría: tabla `usuarios.auditoria` (quién, cuándo, qué; solo se agrega). Se puede repetir sin problema; solo crea la tabla. **Aplícala antes de reconstruir** los servicios: sin la tabla las anotaciones fallan en silencio (la aplicación sigue funcionando, pero no queda registro) y la pantalla de Auditoría da error. |
 
 Cómo aplicar una migración en la base que está corriendo en Docker:
 
@@ -531,7 +566,7 @@ Si una migración ya estaba aplicada, mostrará un error "Duplicate column": es 
 
 En la carpeta `scripts/` (Windows PowerShell):
 
-* **`verificar_flujo.ps1`**: prueba de punta a punta contra el sistema real en Docker (seguridad, sesiones y bloqueo de login, órdenes, facturación, reintentos y peticiones simultáneas, mesas, panel de administración, turnos, inventario, gastos y productos más vendidos y coherencia de todos los datos). Pide la contraseña del admin y crea sus propios datos de prueba (incluido un producto temporal que luego borra). Con `-Limpiar` borra al final los datos de prueba que creó. **Nunca toca los productos reales.** Para probar las rutas internas de ordenes (y el candado del total) necesita la `INTERNAL_KEY`: la lee del `.env` de la carpeta del proyecto o se la das con `-ClaveInterna`; sin ella omite esa prueba y avisa. Si hay pedidos abiertos que no son de la prueba, se detiene y avisa (con ellos abiertos no se podría cerrar ningún turno de prueba); con **`-ResolverPedidosAbiertos`** los deja en orden (entrega los pagados y cancela los no pagados con un motivo de prueba), así que úsalo solo si son de pruebas.
+* **`verificar_flujo.ps1`**: prueba de punta a punta contra el sistema real en Docker (seguridad, sesiones y bloqueo de login, órdenes, facturación, reintentos y peticiones simultáneas, mesas, panel de administración, turnos, inventario, gastos y productos más vendidos, auditoría y seguridad de la API —CORS, cabeceras y errores— y coherencia de todos los datos). Pide la contraseña del admin y crea sus propios datos de prueba (incluido un producto temporal que luego borra). Con `-Limpiar` borra al final los datos de prueba que creó. **Nunca toca los productos reales.** Para probar las rutas internas de ordenes (y el candado del total) necesita la `INTERNAL_KEY`: la lee del `.env` de la carpeta del proyecto o se la das con `-ClaveInterna`; sin ella omite esa prueba y avisa. Si hay pedidos abiertos que no son de la prueba, se detiene y avisa (con ellos abiertos no se podría cerrar ningún turno de prueba); con **`-ResolverPedidosAbiertos`** los deja en orden (entrega los pagados y cancela los no pagados con un motivo de prueba), así que úsalo solo si son de pruebas.
 
   ```powershell
   powershell -ExecutionPolicy Bypass -File .\scripts\verificar_flujo.ps1 -Limpiar
@@ -606,7 +641,8 @@ Notas para quien programe:
 
 ## Limitaciones conocidas y pendientes
 
-* El token se guarda en `localStorage` del navegador (no en una cookie `httpOnly`): si alguien lograra inyectar código en la página, podría leerlo. Por eso dura solo 15 minutos y cerrar sesión lo revoca en el servidor.
+* El token se guarda en `localStorage` del navegador (no en una cookie `httpOnly`): si alguien lograra inyectar código en la página, podría leerlo. Por eso dura solo 15 minutos y cerrar sesión lo revoca en el servidor. Pasarlo a una cookie `httpOnly` y añadir una política de contenido (CSP) en el frontend queda para el paquete de producción, cuando haya un proxy con HTTPS delante: con el servidor de desarrollo de Vite una CSP estricta rompería la pantalla.
+* La auditoría es de mejor esfuerzo (si `usuarios` está caído en ese instante, esa línea no se guarda) y, como cualquier tabla, la puede modificar quien tenga acceso directo a la base de datos. El límite de peticiones se cuenta en memoria de cada servicio. Los contenedores corren como administrador (root) y el frontend sigue siendo el servidor de desarrollo de Vite: ambos se corrigen en el paquete de producción.
 * El bloqueo de login es por correo, no por dirección IP: quien conozca un correo real puede bloquear esa cuenta 30 minutos escribiendo claves malas (el ADMIN la desbloquea). A cambio, un atacante no puede probar claves sin límite. El aviso por correo necesita `nodemailer` instalado en `usuarios` (ver Puesta en marcha); sin él el bloqueo funciona pero solo queda en el log.
 * Un cambio de rol o la eliminación de un usuario se nota al renovar la sesión (hasta 15 minutos después), no al instante.
 * Los productos devueltos o anulados en una venta ya cobrada no devuelven insumos al inventario (el plato ya se preparó) y una devolución parcial no cambia el pedido de cocina (el cambio de producto sí lo corrige).
@@ -621,7 +657,7 @@ Notas para quien programe:
 * Las estadísticas de gastos cuentan el gasto variable por el día en que se anotó y reparten cada gasto fijo por días; "ventas menos gastos" no incluye el costo de los insumos ni lo que se pague fuera del sistema. El ranking de productos toma la fecha en que se tomó el pedido (no la del cobro), y la ganancia por producto usa el costo actual de la receta, no el que tenía el día de la venta.
 * Un gasto fijo no cambia de valor hacia atrás: para corregir uno que se creó mal desde el principio se edita o se borra y se crea de nuevo (el cambio de valor normal, con fecha, conserva el historial).
 * Pendiente de decidir: el resto de la matriz de permisos del cajero.
-* Ideas a futuro: retiros e ingresos de efectivo durante el turno, firma o sello en el ticket de cierre, nota crédito electrónica, subir imágenes de productos (hoy solo enlace), editar el nombre de cada mesa y factura electrónica ante la DIAN.
+* Ideas a futuro: nota crédito electrónica, subir imágenes de productos (hoy solo enlace), editar el nombre de cada mesa y factura electrónica ante la DIAN.
 
 ---
 

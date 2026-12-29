@@ -102,3 +102,17 @@ export const eliminarUsuario = async (id) => {
     throw errorDeApi(error, 'Error al eliminar el usuario');
   }
 };
+
+// Registro de auditoría (solo ADMIN). filtros: { desde, hasta (AAAA-MM-DD), usuario_id, accion, servicio, q, pagina, limite }
+// Devuelve { total, pagina, limite, paginas, lista: [{ id, fecha, usuario_id, usuario_nombre, rol, servicio, accion, entidad, entidad_id, detalle, ip }] }
+export const listarAuditoria = async (filtros = {}) => {
+  try {
+    const limpios = Object.fromEntries(
+      Object.entries(filtros).filter(([, v]) => v !== undefined && v !== null && v !== ''),
+    );
+    const respuesta = await api.get('/auditoria', { params: limpios });
+    return respuesta.data;
+  } catch (error) {
+    throw errorDeApi(error, 'Error al consultar el registro de auditoría');
+  }
+};

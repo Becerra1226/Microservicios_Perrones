@@ -5,7 +5,9 @@ services:
     container_name: perrones_db
     command: --default-time-zone=-05:00 # hora de Colombia para NOW() y los TIMESTAMP
     ports:
-      - "3306:3306"
+      # Solo desde esta misma PC (127.0.0.1): el usuario root no tiene contrasena, asi que la base
+      # NO debe verse desde la red. Los servicios entran por la red interna de Docker (mysql-server:3306).
+      - "127.0.0.1:3306:3306"
     environment:
       MYSQL_ALLOW_EMPTY_PASSWORD: "yes" # Permite el DB_PASSWORD vacío
       TZ: America/Bogota

@@ -30,6 +30,10 @@ services:
       DB_NAME: perrones
       PORT: 3001
       TZ: America/Bogota
+      # Seguridad de la API (ver .env.example): origenes permitidos, tope de peticiones y proxy
+      CORS_ORIGENES: ${CORS_ORIGENES:-}
+      LIMITE_PETICIONES: ${LIMITE_PETICIONES:-1000}
+      TRUST_PROXY: ${TRUST_PROXY:-}
       JWT_SECRET: ${JWT_SECRET:?Falta JWT_SECRET, copia .env.example a .env y completa el valor}
     depends_on:
       - mysql-server # <-- Añadido
@@ -48,11 +52,17 @@ services:
       DB_NAME: usuarios
       PORT: 3003
       TZ: America/Bogota
+      # Seguridad de la API (ver .env.example): origenes permitidos, tope de peticiones y proxy
+      CORS_ORIGENES: ${CORS_ORIGENES:-}
+      LIMITE_PETICIONES: ${LIMITE_PETICIONES:-1000}
+      TRUST_PROXY: ${TRUST_PROXY:-}
       JWT_SECRET: ${JWT_SECRET:?Falta JWT_SECRET, copia .env.example a .env y completa el valor}
       # Tope de una sesion (una jornada). Cada token dura poco y se renueva solo mientras se usa.
       JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-12h}
       TOKEN_DURACION: ${TOKEN_DURACION:-15m}
       # Bloqueo del inicio de sesion: intentos fallidos seguidos y minutos de bloqueo
+      # Tope de intentos de inicio de sesion por IP en un minuto (ademas del bloqueo por correo)
+      LIMITE_LOGIN: ${LIMITE_LOGIN:-30}
       LOGIN_MAX_INTENTOS: ${LOGIN_MAX_INTENTOS:-5}
       LOGIN_BLOQUEO_MINUTOS: ${LOGIN_BLOQUEO_MINUTOS:-30}
       # Aviso por correo cuando se bloquea una cuenta (opcional; si no se llena, solo queda en el log)
@@ -79,6 +89,10 @@ services:
       DB_NAME: ordenes
       PORT: 3002
       TZ: America/Bogota
+      # Seguridad de la API (ver .env.example): origenes permitidos, tope de peticiones y proxy
+      CORS_ORIGENES: ${CORS_ORIGENES:-}
+      LIMITE_PETICIONES: ${LIMITE_PETICIONES:-1000}
+      TRUST_PROXY: ${TRUST_PROXY:-}
       JWT_SECRET: ${JWT_SECRET:?Falta JWT_SECRET, copia .env.example a .env y completa el valor}
       PRODUCTOS_URL: http://productos:3001
       # Ordenes le pregunta a turnos si hay un turno abierto antes de dejar que un mesero tome pedidos
@@ -105,6 +119,10 @@ services:
       DB_NAME: turnos
       PORT: 3005
       TZ: America/Bogota
+      # Seguridad de la API (ver .env.example): origenes permitidos, tope de peticiones y proxy
+      CORS_ORIGENES: ${CORS_ORIGENES:-}
+      LIMITE_PETICIONES: ${LIMITE_PETICIONES:-1000}
+      TRUST_PROXY: ${TRUST_PROXY:-}
       JWT_SECRET: ${JWT_SECRET:?Falta JWT_SECRET, copia .env.example a .env y completa el valor}
       # Turnos consulta a Facturacion al cerrar (por HTTP, al momento de usarse). Facturacion
       # consulta a Turnos al cobrar: por eso solo Facturacion lo declara en depends_on (sin ciclo).
@@ -130,6 +148,10 @@ services:
       DB_NAME: inventario
       PORT: 3006
       TZ: America/Bogota
+      # Seguridad de la API (ver .env.example): origenes permitidos, tope de peticiones y proxy
+      CORS_ORIGENES: ${CORS_ORIGENES:-}
+      LIMITE_PETICIONES: ${LIMITE_PETICIONES:-1000}
+      TRUST_PROXY: ${TRUST_PROXY:-}
       JWT_SECRET: ${JWT_SECRET:?Falta JWT_SECRET, copia .env.example a .env y completa el valor}
       # Al dar ingreso a un insumo, la compra se anota como gasto en turnos (por HTTP, al momento de usarse;
       # si turnos no responde, el ingreso igual queda y se avisa). Turnos NO es depends_on: sin ciclos.
@@ -153,6 +175,10 @@ services:
       DB_NAME: facturacion
       PORT: 3004
       TZ: America/Bogota
+      # Seguridad de la API (ver .env.example): origenes permitidos, tope de peticiones y proxy
+      CORS_ORIGENES: ${CORS_ORIGENES:-}
+      LIMITE_PETICIONES: ${LIMITE_PETICIONES:-1000}
+      TRUST_PROXY: ${TRUST_PROXY:-}
       JWT_SECRET: ${JWT_SECRET:?Falta JWT_SECRET, copia .env.example a .env y completa el valor}
       ORDENES_URL: http://ordenes:3002
       TURNOS_URL: http://turnos:3005

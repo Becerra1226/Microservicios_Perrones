@@ -2,10 +2,10 @@ require("dotenv").config();
 
 const express = require("express");
 const morgan = require("morgan");
-const cors = require("cors");
 const inventarioController = require("./controllers/inventarioController");
 const internoController = require("./controllers/internoController");
 const { requireAuth, requireRol } = require("./middlewares/auth");
+const { aplicarSeguridad, rutaNoEncontrada, manejadorDeErrores } = require("./middlewares/seguridad");
 const { getSecret } = require("./utils/jwt");
 
 // Si falta JWT_SECRET, el servicio no arranca y lo dice claramente
@@ -18,8 +18,9 @@ try {
 
 const app = express();
 
-app.use(cors());
 app.use(morgan("dev"));
+// Cabeceras de seguridad, CORS por lista y limite de peticiones (middlewares/seguridad.js)
+aplicarSeguridad(app);
 app.use(express.json());
 app.use(requireAuth());
 // Descuentos y devoluciones que pide el servicio de pedidos (con clave interna): van antes de la
@@ -29,6 +30,10 @@ app.use(internoController);
 app.use(requireRol("ADMIN", "CAJERO"));
 
 app.use(inventarioController);
+
+// Al final: ruta que no existe y errores (siempre en JSON y sin detalles internos)
+app.use(rutaNoEncontrada);
+app.use(manejadorDeErrores);
 
 const PORT = process.env.PORT || 3006;
 

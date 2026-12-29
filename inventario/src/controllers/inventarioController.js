@@ -4,6 +4,7 @@ const router = express.Router();
 const modelo = require("../models/inventarioModel");
 const v = require("./validar");
 const turnos = require("../utils/turnos");
+const { auditar } = require("../utils/auditoria");
 
 const { InventarioError } = modelo;
 const TIPOS = ["COMPRADO", "PRODUCIDO"];
@@ -73,6 +74,7 @@ router.post("/inventario/insumos", async (req, res) => {
       tipo,
       minimo: b.minimo === undefined || b.minimo === "" ? 0 : v.cantidad(b.minimo, "El mínimo", { permitirCero: true }),
     });
+    auditar(req, { accion: "INSUMO_CREADO", entidad: "insumo", entidad_id: creado?.id, detalle: `${creado?.nombre ?? ""} (${tipo})` });
     res.status(201).json(creado);
   } catch (error) {
     responderError(res, error, "Error al crear el insumo");
@@ -93,7 +95,16 @@ router.patch("/inventario/insumos/:id", async (req, res) => {
     }
     if (Object.keys(cambios).length === 0) throw new InventarioError(400, "No hay nada que cambiar");
 
-    res.json(await modelo.actualizarInsumo(id, cambios));
+    const actualizado = await modelo.actualizarInsumo(id, cambios);
+    auditar(req, {
+      accion: "INSUMO_EDITADO",
+      entidad: "insumo",
+      entidad_id: id,
+      detalle: Object.entries(cambios)
+        .map(([campo, valor]) => (campo === "activo" ? (valor ? "se restauró" : "se archivó") : `${campo}: ${valor}`))
+        .join(", "),
+    });
+    res.json(actualizado);
   } catch (error) {
     responderError(res, error, "Error al actualizar el insumo");
   }
@@ -104,6 +115,12 @@ router.delete("/inventario/insumos/:id", async (req, res) => {
   try {
     const r = await modelo.eliminarInsumo(v.id(req.params.id));
     const borrado = r.resultado === "ELIMINADO";
+    auditar(req, {
+      accion: borrado ? "INSUMO_ELIMINADO" : "INSUMO_ARCHIVADO",
+      entidad: "insumo",
+      entidad_id: req.params.id,
+      detalle: r.nombre,
+    });
     res.json({
       eliminado: borrado,
       archivado: !borrado,
@@ -251,6 +268,15 @@ router.post("/inventario/entradas", async (req, res) => {
       }
     }
 
+    auditar(req, {
+      accion: "INGRESO_REGISTRADO",
+      entidad: "insumo",
+      entidad_id: insumo_id,
+      detalle:
+        `${formatoCantidad(cantidad)} ${resultado.insumo?.unidad ?? ""} de ${resultado.insumo?.nombre ?? ""}` +
+        (costo_total ? `. Costo: ${costo_total}` : ". Sin valor") +
+        (typeof b.pago === "string" ? `. Pago: ${b.pago}` : ""),
+    });
     res.status(201).json({ ...resultado, gasto });
   } catch (error) {
     responderError(res, error, "Error al registrar la entrada");
@@ -285,6 +311,7 @@ router.post("/inventario/movimientos/:id/anular", async (req, res) => {
     if (razon) throw new InventarioError(razon.status, razon.mensaje);
 
     const resultado = await modelo.anularCompra({ movimiento_id: id, motivo, usuario: quien(req) });
+    auditar(req, { accion: "INGRESO_ANULADO", entidad: "movimiento", entidad_id: id, detalle: `Motivo: ${motivo}` });
 
     let gasto = { estado: "NINGUNO" };
     if (resultado.gasto_id !== null) {
@@ -324,6 +351,12 @@ router.post("/inventario/mermas", async (req, res) => {
       motivo: v.texto(b.motivo, "El motivo", { min: 3 }),
       usuario: quien(req),
     });
+    auditar(req, {
+      accion: "MERMA_REGISTRADA",
+      entidad: "insumo",
+      entidad_id: b.insumo_id,
+      detalle: `${b.cantidad} perdidos. Motivo: ${String(b.motivo).trim()}`,
+    });
     res.status(201).json(resultado);
   } catch (error) {
     responderError(res, error, "Error al registrar la merma");
@@ -345,6 +378,12 @@ router.post("/inventario/producciones", async (req, res) => {
           : v.cantidad(b.peso_por_unidad, "El peso por unidad"),
       notas: v.texto(b.notas, "La nota", { obligatorio: false }),
       usuario: quien(req),
+    });
+    auditar(req, {
+      accion: "PRODUCCION_REGISTRADA",
+      entidad: "insumo",
+      entidad_id: b.resultado_id,
+      detalle: `Gastó ${b.cantidad_usada} del insumo ${b.origen_id} y obtuvo ${b.cantidad_obtenida}`,
     });
     res.status(201).json(resultado);
   } catch (error) {
@@ -380,6 +419,11 @@ router.post("/inventario/conteos", async (req, res) => {
       nota: v.texto(b.nota, "La nota", { obligatorio: false }),
       usuario: quien(req),
     });
+    auditar(req, {
+      accion: "CONTEO_REGISTRADO",
+      entidad: "inventario",
+      detalle: `${items.length} insumos contados, ${Array.isArray(resultado) ? resultado.length : "?"} con diferencia`,
+    });
     res.status(201).json({ cambios: resultado });
   } catch (error) {
     responderError(res, error, "Error al registrar el conteo");
@@ -410,7 +454,9 @@ router.put("/inventario/recetas/:producto_id", async (req, res) => {
     if (new Set(ingredientes.map((i) => i.insumo_id)).size !== ingredientes.length) {
       throw new InventarioError(400, "Un insumo está repetido en la receta");
     }
-    res.json(await modelo.guardarReceta(productoId, ingredientes));
+    const receta = await modelo.guardarReceta(productoId, ingredientes);
+    auditar(req, { accion: "RECETA_GUARDADA", entidad: "producto", entidad_id: productoId, detalle: `${ingredientes.length} ingrediente(s)` });
+    res.json(receta);
   } catch (error) {
     responderError(res, error, "Error al guardar la receta");
   }

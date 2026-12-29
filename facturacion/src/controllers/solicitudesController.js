@@ -5,6 +5,7 @@ const facturacionModel = require("../models/facturacionModel");
 const solicitudesModel = require("../models/solicitudesModel");
 const cambiosModel = require("../models/cambiosModel");
 const { requireRol } = require("../middlewares/auth");
+const { auditar } = require("../utils/auditoria");
 const {
   METODOS_VALIDOS,
   MAX_PESOS,
@@ -312,6 +313,13 @@ router.post("/solicitudes", async (req, res) => {
       usuario_nombre: nombreDe(req.usuario),
     });
 
+    auditar(req, {
+      accion: "SOLICITUD_CREADA",
+      entidad: "solicitud",
+      entidad_id: id,
+      detalle: `${tipo} de la factura ${factura_id}. Motivo: ${textoMotivo}`,
+    });
+
     res.status(201).json({
       mensaje: "Solicitud enviada: queda pendiente de aprobación del administrador",
       solicitud: darFormato(await solicitudesModel.getById(id)),
@@ -443,6 +451,16 @@ router.post("/solicitudes/:id/aprobar", requireRol("ADMIN"), async (req, res) =>
       },
     );
 
+    auditar(req, {
+      accion: "SOLICITUD_APROBADA",
+      entidad: "solicitud",
+      entidad_id: id,
+      detalle:
+        `${solicitud.tipo} de la factura ${solicitud.factura_id}` +
+        (valor !== undefined ? `. Valor a devolver: ${valor}` : "") +
+        (textoNota ? `. Nota: ${textoNota}` : ""),
+    });
+
     res.json({
       mensaje: "Solicitud aprobada",
       solicitud: darFormato(await solicitudesModel.getById(id)),
@@ -469,6 +487,13 @@ router.post("/solicitudes/:id/rechazar", requireRol("ADMIN"), async (req, res) =
     if (!(await solicitudesModel.rechazar(id, { nota, admin: nombreDe(req.usuario) }))) {
       throw new ErrorDeServicio(409, "Esta solicitud ya fue resuelta");
     }
+
+    auditar(req, {
+      accion: "SOLICITUD_RECHAZADA",
+      entidad: "solicitud",
+      entidad_id: id,
+      detalle: `${solicitud.tipo} de la factura ${solicitud.factura_id}. Razón: ${nota}`,
+    });
 
     res.json({
       mensaje: "Solicitud rechazada",
@@ -520,6 +545,13 @@ router.post("/solicitudes/:id/devolver", async (req, res) => {
       turno_id: Number(turno.id),
     });
     if (!registrada) throw new ErrorDeServicio(409, "La devolución ya fue confirmada");
+
+    auditar(req, {
+      accion: "DEVOLUCION_ENTREGADA",
+      entidad: "solicitud",
+      entidad_id: id,
+      detalle: `Se entregaron ${solicitud.valor_devolver} por ${metodo} (factura ${solicitud.factura_id})`,
+    });
 
     res.json({
       mensaje: "Devolución registrada: se descontó del cuadre de tu turno",

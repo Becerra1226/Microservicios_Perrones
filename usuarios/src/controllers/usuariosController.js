@@ -8,6 +8,7 @@ const sesionesModel = require('../models/sesionesModel');
 const intentosModel = require('../models/intentosModel');
 const alertas = require('../utils/alertas');
 const { requireRol } = require('../middlewares/auth');
+const { auditar } = require('../utils/auditar');
 
 // Administrar usuarios (ver, crear, editar, eliminar) es solo de ADMIN.
 // El login (publico), renovar y cerrar sesion (cualquier usuario con sesion) son las unicas rutas
@@ -147,6 +148,13 @@ router.post('/usuarios', async (req, res) => {
             rol
         );
 
+        auditar(req, {
+            accion: 'USUARIO_CREADO',
+            entidad: 'usuario',
+            entidad_id: result?.id ?? result?.insertId,
+            detalle: `${nombre} ${apellido} (${correo}) con rol ${rol}`
+        });
+
         res.status(201).json(result);
 
     } catch (error) {
@@ -224,12 +232,29 @@ router.patch('/usuarios/:id', async (req, res) => {
             passwordHash = await bcrypt.hash(password, 10);
         }
 
+        // Lo de antes, para dejar anotado un cambio de rol
+        const previo = await usuariosModel.getUsuarioById(id);
         const result = await usuariosModel.updateUsuario(id, nombre, apellido, correo, telefono, passwordHash, rol);
         if (result.affectedRows === 0) {
             return res.status(404).json({
                 error: 'Usuario no encontrado'
             });
         }
+
+        const cambios = [];
+        if (rol !== undefined) {
+            cambios.push(previo?.[0]?.rol && previo[0].rol !== rol ? `rol ${previo[0].rol} → ${rol}` : 'rol');
+        }
+        if (passwordHash !== undefined) cambios.push('contraseña (se cerraron sus sesiones)');
+        for (const [campo, valor] of [['nombre', nombre], ['apellido', apellido], ['correo', correo], ['teléfono', telefono]]) {
+            if (valor !== undefined) cambios.push(campo);
+        }
+        auditar(req, {
+            accion: 'USUARIO_EDITADO',
+            entidad: 'usuario',
+            entidad_id: id,
+            detalle: `${previo?.[0]?.correo ?? `Usuario ${id}`}: ${cambios.join(', ')}`
+        });
 
         // Cambiar la contraseña cierra todas las sesiones de ese usuario (menos la de quien hace el
         // cambio, si se la cambia a si mismo) y le quita el bloqueo si lo tenia
@@ -266,12 +291,19 @@ router.delete('/usuarios/:id', async (req, res) => {
             });
         }
 
+        const previo = await usuariosModel.getUsuarioById(id);
         var result = await usuariosModel.deleteUsuario(id);
         if (result.affectedRows === 0) {
             return res.status(404).json({
                 error: 'Usuario no encontrado'
             });
         }
+        auditar(req, {
+            accion: 'USUARIO_ELIMINADO',
+            entidad: 'usuario',
+            entidad_id: id,
+            detalle: previo?.[0] ? `${previo[0].nombre} ${previo[0].apellido} (${previo[0].correo}), rol ${previo[0].rol}` : null
+        });
         res.json({ mensaje: 'Usuario eliminado correctamente' });
     } catch (error) {
         console.error(error);
@@ -319,6 +351,15 @@ router.post('/usuarios/login', async (req, res) => {
             if (fallo.nuevoBloqueo) {
                 console.warn(`[SEGURIDAD] Cuenta bloqueada ${minutos} min por ${fallo.fallidos} intentos fallidos: ${clave} (desde ${ip}; ${usuario ? 'usuario real' : 'correo que no existe'})`);
                 // Sin esperar: un correo lento no debe demorar la respuesta de quien intenta entrar
+                if (usuario) {
+                    auditar(req, {
+                        accion: 'CUENTA_BLOQUEADA',
+                        entidad: 'usuario',
+                        entidad_id: usuario.id,
+                        detalle: `${fallo.fallidos} intentos fallidos desde ${ip}. Bloqueada ${minutos} min`,
+                        usuario: { id: usuario.id, nombre: usuario.nombre, rol: usuario.rol }
+                    });
+                }
                 alertas.avisarBloqueo({
                     correo: clave,
                     existe: Boolean(usuario),
@@ -350,6 +391,14 @@ router.post('/usuarios/login', async (req, res) => {
 
         // Por seguridad, eliminamos la contraseña del objeto antes de enviarlo al frontend
         delete usuario.password;
+
+        auditar(req, {
+            accion: 'SESION_INICIADA',
+            entidad: 'usuario',
+            entidad_id: usuario.id,
+            detalle: `Desde ${ip}`,
+            usuario: { id: usuario.id, nombre: usuario.nombre, rol: usuario.rol }
+        });
 
         // 5. El token dura poco; la pantalla lo renueva mientras la sesión siga activa
         const token = firmar({
@@ -448,6 +497,12 @@ router.post('/usuarios/:id/desbloquear', async (req, res) => {
         }
 
         await intentosModel.limpiar(claveDeCorreo(usuario[0].correo));
+        auditar(req, {
+            accion: 'USUARIO_DESBLOQUEADO',
+            entidad: 'usuario',
+            entidad_id: req.params.id,
+            detalle: usuario[0].correo
+        });
         res.json({ mensaje: 'Usuario desbloqueado' });
     } catch (error) {
         console.error(error);

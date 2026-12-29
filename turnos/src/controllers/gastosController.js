@@ -3,6 +3,7 @@ const router = express.Router();
 
 const turnosModel = require("../models/turnosModel");
 const { requireRol, requireServicio } = require("../middlewares/auth");
+const { auditar } = require("../utils/auditoria");
 const { aPesos, MAX_PESOS } = require("../utils/denominaciones");
 const { fechaValida, diasEntre, MAX_DIAS_REPORTE } = require("../utils/gastosFijos");
 
@@ -103,6 +104,12 @@ router.post("/gastos/categorias", requireRol("ADMIN"), async (req, res) => {
     }
     const { id, reactivada } = await turnosModel.crearCategoria(nombre);
     const categoria = await turnosModel.getCategoria(id);
+    auditar(req, {
+      accion: "CATEGORIA_GASTO_CREADA",
+      entidad: "categoria_gasto",
+      entidad_id: id,
+      detalle: `${nombre}${reactivada ? " (se reactivó una existente)" : ""}`,
+    });
     res.status(reactivada ? 200 : 201).json({ ...darFormatoCategoria(categoria), reactivada });
   } catch (error) {
     responderError(res, error, "Error al crear la categoría");
@@ -126,6 +133,14 @@ router.patch("/gastos/categorias/:id", requireRol("ADMIN"), async (req, res) => 
 
     const categoria = await turnosModel.actualizarCategoria(id, cambios);
     if (!categoria) throw new Rechazo(404, "Categoría no encontrada");
+    auditar(req, {
+      accion: "CATEGORIA_GASTO_EDITADA",
+      entidad: "categoria_gasto",
+      entidad_id: id,
+      detalle:
+        (cambios.nombre !== undefined ? `Nombre: ${cambios.nombre}. ` : "") +
+        (cambios.activa !== undefined ? (cambios.activa ? "Se activó" : "Se desactivó") : ""),
+    });
     res.json(darFormatoCategoria(categoria));
   } catch (error) {
     responderError(res, error, "Error al actualizar la categoría");
@@ -167,6 +182,12 @@ router.post("/gastos/fijos", requireRol("ADMIN"), async (req, res) => {
       desde,
       creado_por: nombreDe(req.usuario),
     });
+    auditar(req, {
+      accion: "GASTO_FIJO_CREADO",
+      entidad: "gasto_fijo",
+      entidad_id: id,
+      detalle: `${nombre}: ${valor} ${periodicidad} desde ${desde}`,
+    });
     res.status(201).json(darFormatoFijo(await turnosModel.getFijo(id), hoy));
   } catch (error) {
     responderError(res, error, "Error al crear el gasto fijo");
@@ -187,6 +208,12 @@ router.patch("/gastos/fijos/:id", requireRol("ADMIN"), async (req, res) => {
 
     if (!(await turnosModel.getFijo(id))) throw new Rechazo(404, "Gasto fijo no encontrado");
     const fijo = await turnosModel.actualizarFijo(id, cambios);
+    auditar(req, {
+      accion: "GASTO_FIJO_EDITADO",
+      entidad: "gasto_fijo",
+      entidad_id: id,
+      detalle: (cambios.nombre !== undefined ? `Nombre: ${cambios.nombre}. ` : "") + (cambios.categoria_id !== undefined ? "Cambió la categoría" : ""),
+    });
     res.json(darFormatoFijo(fijo, await turnosModel.getFechaHoy()));
   } catch (error) {
     responderError(res, error, "Error al actualizar el gasto fijo");
@@ -205,6 +232,12 @@ router.post("/gastos/fijos/:id/valor", requireRol("ADMIN"), async (req, res) => 
 
     const fijo = await turnosModel.cambiarValorFijo(id, valor, desde);
     if (!fijo) throw new Rechazo(404, "Gasto fijo no encontrado");
+    auditar(req, {
+      accion: "GASTO_FIJO_VALOR_CAMBIADO",
+      entidad: "gasto_fijo",
+      entidad_id: id,
+      detalle: `Nuevo valor ${valor} desde ${desde}`,
+    });
     res.json(darFormatoFijo(fijo, hoy));
   } catch (error) {
     responderError(res, error, "Error al cambiar el valor del gasto fijo");
@@ -223,7 +256,9 @@ router.post("/gastos/fijos/:id/terminar", requireRol("ADMIN"), async (req, res) 
     if (!actual) throw new Rechazo(404, "Gasto fijo no encontrado");
     if (hasta < actual.desde) throw new Rechazo(400, "No puede terminar antes de empezar");
 
-    res.json(darFormatoFijo(await turnosModel.terminarFijo(id, hasta), hoy));
+    const terminado = await turnosModel.terminarFijo(id, hasta);
+    auditar(req, { accion: "GASTO_FIJO_TERMINADO", entidad: "gasto_fijo", entidad_id: id, detalle: `Termina el ${hasta}` });
+    res.json(darFormatoFijo(terminado, hoy));
   } catch (error) {
     responderError(res, error, "Error al terminar el gasto fijo");
   }
@@ -233,7 +268,14 @@ router.delete("/gastos/fijos/:id", requireRol("ADMIN"), async (req, res) => {
   try {
     const id = validarId(req.params.id);
     if (!id) throw new Rechazo(400, "Id de gasto inválido");
+    const previoFijo = await turnosModel.getFijo(id);
     if (!(await turnosModel.borrarFijo(id))) throw new Rechazo(404, "Gasto fijo no encontrado");
+    auditar(req, {
+      accion: "GASTO_FIJO_ELIMINADO",
+      entidad: "gasto_fijo",
+      entidad_id: id,
+      detalle: previoFijo ? `${previoFijo.nombre} (${previoFijo.valor})` : "Se borró un gasto fijo",
+    });
     res.json({ mensaje: "Gasto fijo borrado" });
   } catch (error) {
     responderError(res, error, "Error al borrar el gasto fijo");
@@ -309,6 +351,7 @@ router.delete("/gastos/sin-turno/:id", requireRol("ADMIN"), async (req, res) => 
     const id = validarId(req.params.id);
     if (!id) throw new Rechazo(400, "Id de gasto inválido");
     if (!(await turnosModel.borrarGastoSinTurno(id))) throw new Rechazo(404, "Gasto sin turno no encontrado");
+    auditar(req, { accion: "GASTO_SIN_TURNO_ELIMINADO", entidad: "gasto", entidad_id: id, detalle: "Se quitó un gasto fuera de caja" });
     res.json({ ok: true });
   } catch (error) {
     responderError(res, error, "Error al quitar el gasto");

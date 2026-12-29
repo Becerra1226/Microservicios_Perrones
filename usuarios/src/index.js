@@ -3,6 +3,7 @@ require("dotenv").config();
 const express = require("express");
 const morgan = require("morgan");
 const usuariosController = require("./controllers/usuariosController");
+const auditoriaController = require("./controllers/auditoriaController");
 const { requireAuth } = require("./middlewares/auth");
 const { aplicarSeguridad, crearLimitador, rutaNoEncontrada, manejadorDeErrores } = require("./middlewares/seguridad");
 const { getSecret } = require("./utils/jwt");
@@ -26,6 +27,7 @@ app.use(express.json());
 app.use(requireAuth({ publicas: ["POST /usuarios/login"] }));
 
 app.use(usuariosController);
+app.use(auditoriaController);
 
 // Al final: ruta que no existe y errores (siempre en JSON y sin detalles internos)
 app.use(rutaNoEncontrada);

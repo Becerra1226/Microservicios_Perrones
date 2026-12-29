@@ -56,3 +56,23 @@ CREATE TABLE IF NOT EXISTS `intentos_login` (
   `ultima_ip` varchar(64) DEFAULT NULL,
   PRIMARY KEY (`correo`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- Registro de auditoria: quien hizo que y cuando. Los servicios escriben por HTTP con la clave interna;
+-- solo el ADMIN lo consulta y la aplicacion nunca edita ni borra filas.
+CREATE TABLE IF NOT EXISTS `auditoria` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `fecha` datetime NOT NULL DEFAULT current_timestamp(),
+  `usuario_id` bigint(20) DEFAULT NULL,
+  `usuario_nombre` varchar(150) DEFAULT NULL,
+  `rol` varchar(20) DEFAULT NULL,
+  `servicio` varchar(30) NOT NULL,
+  `accion` varchar(60) NOT NULL,
+  `entidad` varchar(40) DEFAULT NULL,
+  `entidad_id` varchar(40) DEFAULT NULL,
+  `detalle` varchar(500) DEFAULT NULL,
+  `ip` varchar(64) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_auditoria_fecha` (`fecha`),
+  KEY `idx_auditoria_usuario` (`usuario_id`, `fecha`),
+  KEY `idx_auditoria_accion` (`accion`, `fecha`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;

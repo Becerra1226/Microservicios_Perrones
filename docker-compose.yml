@@ -31,6 +31,10 @@ services:
       PORT: 3001
       TZ: America/Bogota
       # Seguridad de la API (ver .env.example): origenes permitidos, tope de peticiones y proxy
+      # Registro de auditoria: este servicio anota sus acciones importantes en usuarios (por HTTP, sin frenar nada)
+      NOMBRE_SERVICIO: productos
+      USUARIOS_URL: http://usuarios:3003
+      INTERNAL_KEY: ${INTERNAL_KEY:?Falta INTERNAL_KEY, agregala al .env (mira .env.example)}
       CORS_ORIGENES: ${CORS_ORIGENES:-}
       LIMITE_PETICIONES: ${LIMITE_PETICIONES:-1000}
       TRUST_PROXY: ${TRUST_PROXY:-}
@@ -53,6 +57,8 @@ services:
       PORT: 3003
       TZ: America/Bogota
       # Seguridad de la API (ver .env.example): origenes permitidos, tope de peticiones y proxy
+      # Los demas servicios le mandan a usuarios las acciones que se anotan en la auditoria (con esta clave)
+      INTERNAL_KEY: ${INTERNAL_KEY:?Falta INTERNAL_KEY, agregala al .env (mira .env.example)}
       CORS_ORIGENES: ${CORS_ORIGENES:-}
       LIMITE_PETICIONES: ${LIMITE_PETICIONES:-1000}
       TRUST_PROXY: ${TRUST_PROXY:-}
@@ -90,6 +96,9 @@ services:
       PORT: 3002
       TZ: America/Bogota
       # Seguridad de la API (ver .env.example): origenes permitidos, tope de peticiones y proxy
+      # Registro de auditoria: este servicio anota sus acciones importantes en usuarios (por HTTP, sin frenar nada)
+      NOMBRE_SERVICIO: ordenes
+      USUARIOS_URL: http://usuarios:3003
       CORS_ORIGENES: ${CORS_ORIGENES:-}
       LIMITE_PETICIONES: ${LIMITE_PETICIONES:-1000}
       TRUST_PROXY: ${TRUST_PROXY:-}
@@ -120,6 +129,9 @@ services:
       PORT: 3005
       TZ: America/Bogota
       # Seguridad de la API (ver .env.example): origenes permitidos, tope de peticiones y proxy
+      # Registro de auditoria: este servicio anota sus acciones importantes en usuarios (por HTTP, sin frenar nada)
+      NOMBRE_SERVICIO: turnos
+      USUARIOS_URL: http://usuarios:3003
       CORS_ORIGENES: ${CORS_ORIGENES:-}
       LIMITE_PETICIONES: ${LIMITE_PETICIONES:-1000}
       TRUST_PROXY: ${TRUST_PROXY:-}
@@ -149,6 +161,9 @@ services:
       PORT: 3006
       TZ: America/Bogota
       # Seguridad de la API (ver .env.example): origenes permitidos, tope de peticiones y proxy
+      # Registro de auditoria: este servicio anota sus acciones importantes en usuarios (por HTTP, sin frenar nada)
+      NOMBRE_SERVICIO: inventario
+      USUARIOS_URL: http://usuarios:3003
       CORS_ORIGENES: ${CORS_ORIGENES:-}
       LIMITE_PETICIONES: ${LIMITE_PETICIONES:-1000}
       TRUST_PROXY: ${TRUST_PROXY:-}
@@ -176,6 +191,9 @@ services:
       PORT: 3004
       TZ: America/Bogota
       # Seguridad de la API (ver .env.example): origenes permitidos, tope de peticiones y proxy
+      # Registro de auditoria: este servicio anota sus acciones importantes en usuarios (por HTTP, sin frenar nada)
+      NOMBRE_SERVICIO: facturacion
+      USUARIOS_URL: http://usuarios:3003
       CORS_ORIGENES: ${CORS_ORIGENES:-}
       LIMITE_PETICIONES: ${LIMITE_PETICIONES:-1000}
       TRUST_PROXY: ${TRUST_PROXY:-}

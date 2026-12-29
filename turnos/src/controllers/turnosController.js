@@ -4,6 +4,7 @@ const axios = require("axios");
 
 const turnosModel = require("../models/turnosModel");
 const { requireRol } = require("../middlewares/auth");
+const { auditar } = require("../utils/auditoria");
 const { aPesos, validarConteo, MAX_PESOS } = require("../utils/denominaciones");
 
 const MAX_NOTAS = 255;
@@ -447,9 +448,16 @@ router.delete("/turnos/actual/comprobantes/:id", async (req, res) => {
     const turno = await turnosModel.getTurnoAbierto(req.usuario.sub);
     if (!turno) return res.status(404).json({ error: "No tienes un turno abierto" });
 
+    const previoComprobante = (await turnosModel.getComprobantes(turno.id)).find((c) => Number(c.id) === id);
     if (!(await turnosModel.borrarComprobante(turno.id, id))) {
       return res.status(404).json({ error: "Comprobante no encontrado" });
     }
+    auditar(req, {
+      accion: "COMPROBANTE_ELIMINADO",
+      entidad: "turno",
+      entidad_id: turno.id,
+      detalle: `Se quitó un comprobante por ${previoComprobante?.valor ?? "?"}`,
+    });
     res.json(await resumenComprobantes(turno.id));
   } catch (error) {
     responderError(res, error, "Error al borrar el comprobante");
@@ -522,6 +530,12 @@ router.post("/turnos/actual/gastos", async (req, res) => {
       categoria_id: categoria,
       registrado_por: nombreDe(req.usuario),
     });
+    auditar(req, {
+      accion: "GASTO_REGISTRADO",
+      entidad: "turno",
+      entidad_id: turno.id,
+      detalle: `${pesos} por ${metodo}. Motivo: ${texto}`,
+    });
     res.status(201).json(await resumenGastos(turno.id));
   } catch (error) {
     responderError(res, error, "Error al registrar el gasto");
@@ -536,9 +550,18 @@ router.delete("/turnos/actual/gastos/:id", async (req, res) => {
     const turno = await turnosModel.getTurnoAbierto(req.usuario.sub);
     if (!turno) return res.status(404).json({ error: "No tienes un turno abierto" });
 
+    const previoGasto = (await turnosModel.getGastos(turno.id)).find((g) => Number(g.id) === id);
     if (!(await turnosModel.borrarGasto(turno.id, id))) {
       return res.status(404).json({ error: "Gasto no encontrado" });
     }
+    auditar(req, {
+      accion: "GASTO_ELIMINADO",
+      entidad: "turno",
+      entidad_id: turno.id,
+      detalle: previoGasto
+        ? `Se quitó un gasto de ${previoGasto.valor} (${previoGasto.motivo})`
+        : "Se quitó un gasto",
+    });
     res.json(await resumenGastos(turno.id));
   } catch (error) {
     responderError(res, error, "Error al borrar el gasto");
@@ -599,6 +622,12 @@ router.post("/turnos/actual/efectivo", async (req, res) => {
       valor: pesos,
       registrado_por: nombreDe(req.usuario),
     });
+    auditar(req, {
+      accion: "MOVIMIENTO_EFECTIVO_REGISTRADO",
+      entidad: "turno",
+      entidad_id: turno.id,
+      detalle: `${tipo} de ${pesos}. Motivo: ${texto}`,
+    });
     res.status(201).json(await resumenMovimientosEfectivo(turno.id));
   } catch (error) {
     responderError(res, error, "Error al registrar el movimiento de efectivo");
@@ -613,9 +642,18 @@ router.delete("/turnos/actual/efectivo/:id", async (req, res) => {
     const turno = await turnosModel.getTurnoAbierto(req.usuario.sub);
     if (!turno) return res.status(404).json({ error: "No tienes un turno abierto" });
 
+    const previoMov = (await turnosModel.getMovimientosEfectivo(turno.id)).find((m) => Number(m.id) === id);
     if (!(await turnosModel.borrarMovimientoEfectivo(turno.id, id))) {
       return res.status(404).json({ error: "Movimiento no encontrado" });
     }
+    auditar(req, {
+      accion: "MOVIMIENTO_EFECTIVO_ELIMINADO",
+      entidad: "turno",
+      entidad_id: turno.id,
+      detalle: previoMov
+        ? `Se quitó un ${previoMov.tipo} de ${previoMov.valor} (${previoMov.motivo})`
+        : "Se quitó un movimiento de efectivo",
+    });
     res.json(await resumenMovimientosEfectivo(turno.id));
   } catch (error) {
     responderError(res, error, "Error al borrar el movimiento de efectivo");
@@ -791,6 +829,16 @@ router.post("/turnos/abrir", async (req, res) => {
       nota_apertura: textoNota.texto,
     });
 
+    auditar(req, {
+      accion: "TURNO_ABIERTO",
+      entidad: "turno",
+      entidad_id: turno.id,
+      detalle:
+        `Base declarada: ${base}` +
+        (diferenciaApertura ? `. Diferencia con la esperada: ${diferenciaApertura}` : "") +
+        (textoNota.texto ? `. Nota: ${textoNota.texto}` : ""),
+    });
+
     res.status(201).json({ mensaje: "Turno abierto", turno: darFormato(turno) });
   } catch (error) {
     if (error instanceof turnosModel.TurnoAbiertoError) {
@@ -920,6 +968,15 @@ async function cerrarElTurno(req, res, turno) {
   }
 
   const final = await turnosModel.getTurnoById(turno.id);
+  const deOtro = Number(turno.usuario_id) !== Number(req.usuario.sub);
+  auditar(req, {
+    accion: "TURNO_CERRADO",
+    entidad: "turno",
+    entidad_id: turno.id,
+    detalle:
+      (deOtro ? `Lo cerró el administrador (turno de ${turno.usuario_nombre}). ` : "") +
+      `Esperado ${final?.efectivo_esperado ?? "?"}, contado ${final?.efectivo_contado ?? "?"}, diferencia ${final?.diferencia ?? "?"}`,
+  });
   res.json({ mensaje: "Turno cerrado", turno: darFormato(final) });
 }
 

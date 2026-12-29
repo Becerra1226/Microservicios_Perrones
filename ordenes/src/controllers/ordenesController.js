@@ -3,6 +3,7 @@ const router = express.Router();
 const axios = require("axios");
 const ordenesModel = require("../models/ordenesModel");
 const { requireRol, requireServicio } = require("../middlewares/auth");
+const { auditar } = require("../utils/auditoria");
 
 // Lo de caja (listas de pedidos para cobrar y cerrar turno) no es del MESERO: este solo toma pedidos
 const soloCaja = requireRol("ADMIN", "CAJERO");
@@ -400,6 +401,7 @@ router.put("/mesas/cantidad", requireRol("ADMIN"), async (req, res) => {
     }
 
     await ordenesModel.fijarCantidadMesas(cantidad);
+    auditar(req, { accion: "MESAS_CANTIDAD_CAMBIADA", entidad: "mesas", detalle: `Ahora hay ${cantidad} mesas` });
 
     const filas = await ordenesModel.getMesas({ todas: true });
 
@@ -990,6 +992,16 @@ router.patch("/ordenes/:id/estado", async (req, res) => {
       });
     }
 
+    // La cancelación automática (el pedido cambió antes de cobrar) no se anota: no la decide una persona
+    if (estado === "CANCELADA" && !/cancelación automática/.test(textoMotivo)) {
+      auditar(req, {
+        accion: "PEDIDO_CANCELADO",
+        entidad: "orden",
+        entidad_id: id,
+        detalle: `Motivo: ${textoMotivo}`,
+      });
+    }
+
     // Si se cancela un pedido que todavía no salió de cocina, sus insumos vuelven al inventario
     // (uno que ya estaba listo se preparó: queda gastado)
     if (estado === "CANCELADA" && orden.estado === "PENDIENTE") {
@@ -1051,6 +1063,13 @@ router.post("/ordenes/:id/cancelar-producto", async (req, res) => {
       motivo: textoMotivo,
       usuario_id: req.usuario.sub,
       usuario_nombre: nombreDe(req.usuario),
+    });
+
+    auditar(req, {
+      accion: "PRODUCTO_CANCELADO",
+      entidad: "orden",
+      entidad_id: id,
+      detalle: `${unidades ? `${unidades} unidad(es)` : "Todas las unidades"} del detalle ${detalleId}${resultado.orden_cancelada ? " (la orden quedó cancelada)" : ""}. Motivo: ${textoMotivo}`,
     });
 
     const { inventario, ...paraElNavegador } = resultado;

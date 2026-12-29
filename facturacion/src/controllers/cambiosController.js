@@ -4,6 +4,7 @@ const router = express.Router();
 
 const facturacionModel = require("../models/facturacionModel");
 const cambiosModel = require("../models/cambiosModel");
+const { auditar } = require("../utils/auditoria");
 const {
   METODOS_VALIDOS,
   MAX_PESOS,
@@ -185,6 +186,18 @@ router.post("/facturas/:id/cambio-producto", async (req, res) => {
       mensaje = `Cambio registrado: cobra ${formatoPesos(cambio.valor_excedente)} al cliente`;
     } else if (cambio.valor_devuelto > 0) {
       mensaje = `Cambio registrado: entrega ${formatoPesos(cambio.valor_devuelto)} al cliente`;
+    }
+
+    // Un reintento del mismo cambio (misma referencia) no se anota otra vez
+    if (!resultado.repetido) {
+      auditar(req, {
+        accion: "CAMBIO_PRODUCTO",
+        entidad: "factura",
+        entidad_id: factura_id,
+        detalle:
+          `Detalle ${detalleId} por el producto ${productoId} (${unidades ? `${unidades} unidad(es)` : "todas las unidades"}). ` +
+          `Cobrado de más: ${cambio.valor_excedente}. Devuelto: ${cambio.valor_devuelto}. Motivo: ${textoMotivo}`,
+      });
     }
 
     res.status(resultado.repetido ? 200 : 201).json({
